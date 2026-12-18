@@ -83,6 +83,8 @@ final class History {
 
     func clear() { exec("DELETE FROM visits; VACUUM;") }
 
+    func delete(_ url: String) { run("DELETE FROM visits WHERE url = ?", [url]) }
+
     private func exec(_ sql: String) {
         guard let db else { return }
         sqlite3_exec(db, sql, nil, nil, nil)
@@ -172,6 +174,9 @@ enum Favicons {
     private static var cache: [String: NSImage] = [:]
     private static var loading: Set<String> = []
 
+    /// Drops icons held in memory (they reload from disk when needed). Used under memory pressure.
+    static func trim() { cache.removeAll() }
+
     static func cached(for url: URL?) -> NSImage? {
         guard let host = url?.host() else { return nil }
         if let image = cache[host] { return image }
@@ -227,5 +232,40 @@ private extension NSImage {
         draw(in: NSRect(origin: .zero, size: target))
         NSGraphicsContext.restoreGraphicsState()
         return rep.representation(using: .png, properties: [:])
+    }
+}
+
+// MARK: - Per-site zoom
+
+/// Zoom levels you set per site, in zoom.json. Sites not listed use the default zoom.
+@MainActor
+enum SiteZoom {
+    private static var file: URL { Settings.dir.appendingPathComponent("zoom.json") }
+    private static var levels: [String: Double] = {
+        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: Double].self, from: $0) } ?? [:]
+    }()
+
+    static func level(for url: URL?) -> Double {
+        url?.host().flatMap { levels[$0] } ?? SettingsStore.shared.settings.defaultZoom
+    }
+
+    static func set(_ level: Double, for url: URL?) {
+        guard let host = url?.host() else { return }
+        levels[host] = abs(level - SettingsStore.shared.settings.defaultZoom) < 0.01 ? nil : level
+        if let data = try? JSONEncoder().encode(levels) { try? data.write(to: file, options: .atomic) }
+    }
+}
+
+// MARK: - Clean links
+
+enum CleanLink {
+    /// Removes tracking parameters (utm_*, fbclid, gclid and similar) from a link.
+    static func clean(_ url: URL) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let items = parts.queryItems else { return url }
+        let tracking: Set<String> = ["fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "mc_cid", "mc_eid", "igshid",
+                                     "yclid", "_hsenc", "_hsmi", "ref_src", "si", "spm", "vero_id", "oly_enc_id", "oly_anon_id"]
+        let kept = items.filter { !$0.name.lowercased().hasPrefix("utm_") && !tracking.contains($0.name.lowercased()) }
+        parts.queryItems = kept.isEmpty ? nil : kept
+        return parts.url ?? url
     }
 }

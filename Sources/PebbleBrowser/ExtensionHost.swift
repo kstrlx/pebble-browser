@@ -33,7 +33,7 @@ final class ExtensionHost: NSObject, ObservableObject, WKWebExtensionControllerD
 
     let controller = WKWebExtensionController(configuration: .default())
     /// The window extension actions and popups use.
-    var browser: Browser? { Browser.focused }
+    var browser: Browser? { Browser.focused.flatMap { $0.isPrivate ? nil : $0 } ?? Browser.all.last { !$0.isPrivate } }
     /// Loaded (enabled) extensions.
     private(set) var contexts: [WKWebExtensionContext] = []
     @Published private(set) var installed: [Installed] = []
@@ -184,7 +184,7 @@ final class ExtensionHost: NSObject, ObservableObject, WKWebExtensionControllerD
 
     func webExtensionController(_ controller: WKWebExtensionController,
                                 openWindowsFor extensionContext: WKWebExtensionContext) -> [any WKWebExtensionWindow] {
-        Browser.all
+        Browser.all.filter { !$0.isPrivate }
     }
 
     func webExtensionController(_ controller: WKWebExtensionController,

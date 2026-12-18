@@ -5,7 +5,7 @@ import WebKit
 @MainActor
 enum ErrorPage {
     enum Kind {
-        case offline, notFound, timeout, insecure, crashed, other(String)
+        case offline, notFound, timeout, insecure, crashed, noHTTPS, other(String)
 
         init(_ error: NSError) {
             switch (error.domain, error.code) {
@@ -35,7 +35,16 @@ enum ErrorPage {
         case .timeout: (icon, title, text) = ("⏳", "\(host) took too long to respond", "The site may be busy. Try again in a moment.")
         case .insecure: (icon, title, text) = ("🔒", "Secure connection failed", "Pebble couldn't confirm \(host) is who it says it is, so it didn't load the page.")
         case .crashed: (icon, title, text) = ("💥", "This page keeps crashing", "Pebble stopped reloading it. Try again, or the site may have a problem.")
+        case .noHTTPS: (icon, title, text) = ("🔓", "\(host) doesn't support a secure connection",
+                                             "Anything you send or see on this site could be read or changed by others on your network.")
         case .other(let message): (icon, title, text) = ("⚠️", "\(host) can't be reached", message)
+        }
+        let button: String
+        if case .noHTTPS = kind {
+            // Allowing http goes through Pebble so HTTPS-only lets this one site through.
+            button = "<button onclick=\"webkit.messageHandlers.pebble.postMessage({t:'allowhttp',u:\(jsString(url.absoluteString))})\">Continue to Site</button>"
+        } else {
+            button = "<button onclick=\"location.href=\(jsString(url.absoluteString))\">Try Again</button>"
         }
         let s = SettingsStore.shared.settings
         let light = s.palette(dark: false), dark = s.palette(dark: true)
@@ -55,7 +64,7 @@ enum ErrorPage {
         </style></head><body><main>
         <div class="i">\(icon)</div><h1>\(escape(title))</h1><p>\(escape(text))</p>
         <p><code>\(escape(url.absoluteString))</code></p>
-        <button onclick="location.href=\(jsString(url.absoluteString))">Try Again</button>
+        \(button)
         </main></body></html>
         """
         webView.loadHTMLString(html, baseURL: url)

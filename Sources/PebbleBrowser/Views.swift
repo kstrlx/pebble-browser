@@ -198,7 +198,7 @@ final class TabStripView: NSView {
     /// Set while closing tabs with the mouse; cleared when the mouse leaves the strip.
     private var frozenWidth: CGFloat?
 
-    func freezeWidths() { frozenWidth = tabViews.first?.frame.width }
+    func freezeWidths() { frozenWidth = tabViews.first(where: { !$0.isPinned })?.frame.width }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -283,9 +283,9 @@ final class TabStripView: NSView {
 
     /// Which slot a point along the strip falls in (for drag-to-reorder).
     func index(at x: CGFloat) -> Int {
-        guard let first = tabViews.first else { return 0 }
-        let step = first.frame.width + spacing
-        return max(0, min(tabViews.count - 1, Int((x - first.frame.minX) / max(step, 1))))
+        guard !tabViews.isEmpty else { return 0 }
+        if let i = tabViews.firstIndex(where: { x < $0.frame.maxX + spacing / 2 }) { return i }
+        return tabViews.count - 1
     }
 
     private var spacing: CGFloat { style == .segmented ? 2 : 4 }
@@ -294,8 +294,11 @@ final class TabStripView: NSView {
         let m = Look.metrics
         let h = bounds.height
         let button = m.button
-        let count = CGFloat(max(tabViews.count, 1))
-        let available = bounds.width - button - 8 - (style == .segmented ? 6 : 0)
+        let pinned = tabViews.filter(\.isPinned)
+        let pinnedWidth: CGFloat = 44
+        let pinnedSpace = pinned.isEmpty ? 0 : CGFloat(pinned.count) * (pinnedWidth + spacing)
+        let count = CGFloat(max(tabViews.count - pinned.count, 1))
+        let available = bounds.width - button - 8 - (style == .segmented ? 6 : 0) - pinnedSpace
         var width = (available - spacing * (count - 1)) / count
         if !fill { width = min(width, 240) }
         width = max(floor(width), 40)
@@ -317,8 +320,9 @@ final class TabStripView: NSView {
 
         var x: CGFloat = style == .segmented ? 3 : 0
         for tab in tabViews {
-            tab.frame = NSRect(x: x, y: tabY, width: width, height: tabHeight)
-            x += width + spacing
+            let w = tab.isPinned ? pinnedWidth : width
+            tab.frame = NSRect(x: x, y: tabY, width: w, height: tabHeight)
+            x += w + spacing
         }
         layoutDividers(tabY: tabY, tabHeight: tabHeight)
         let end = tabViews.isEmpty ? x : x - spacing
@@ -384,8 +388,11 @@ final class TabView: NSView {
 
     override var isFlipped: Bool { true }
 
+    private(set) var isPinned = false
+
     func configure(title: String, icon image: NSImage?, selected: Bool, loaded: Bool, loading: Bool, audio: Audio,
-                   settings s: Settings) {
+                   pinned: Bool, settings s: Settings) {
+        isPinned = pinned
         self.loading = loading
         self.audio = audio
         spinner.isAnimating = loading
@@ -426,7 +433,7 @@ final class TabView: NSView {
         // Too tight for a readable title: show only the icon (or the close button on the active tab).
         let narrow = w < (isSelected ? 96 : 76)
         let showClose = closeOnHover ? hovering : (isSelected || hovering || w >= 150)
-        closeButton.isHidden = !showClose || (narrow && !isSelected)
+        closeButton.isHidden = !showClose || (narrow && !isSelected) || isPinned
         closeButton.frame = NSRect(x: w - 7 - closeSide, y: (h - closeSide) / 2, width: closeSide, height: closeSide)
 
         audioButton.isHidden = audio == .none || narrow
@@ -619,6 +626,18 @@ final class SpinnerView: NSView {
 
 final class AddressField: NSTextField {
     var onFocus: (() -> Void)?
+    /// Set to add "Paste and Go" to the right-click menu.
+    var onPasteAndGo: ((String) -> Void)?
+
+    @objc func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+        guard let onPasteAndGo, let text = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return menu }
+        let short = text.count > 40 ? String(text.prefix(40)) + "…" : text
+        let item = ClosureMenuItem(title: "Paste and Go to “\(short)”") { onPasteAndGo(text) }
+        let at = menu.items.firstIndex { $0.action == #selector(NSText.paste(_:)) }.map { $0 + 1 } ?? 0
+        menu.insertItem(item, at: at)
+        return menu
+    }
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         if ok { onFocus?() }
@@ -1056,7 +1075,9 @@ final class NewTabView: NSView {
 
     private func rebuildTiles() {
         tiles.forEach { $0.removeFromSuperview() }
-        tiles = Shortcuts.shared.list().map { shortcut in
+        let show = SettingsStore.shared.settings.showShortcuts
+        addTile.isHidden = !show
+        tiles = (show ? Shortcuts.shared.list() : []).map { shortcut in
             let tile = ShortcutTile(title: shortcut.title, url: shortcut.url)
             tile.onClick = { [weak self] in self?.open?(shortcut.url) }
             tile.onRemove = { [weak self] in Shortcuts.shared.remove(shortcut.url); self?.rebuildTiles() }
@@ -1064,7 +1085,7 @@ final class NewTabView: NSView {
             addSubview(tile)
             return tile
         }
-        addTile.isHidden = tiles.count >= Shortcuts.limit
+        addTile.isHidden = !show || tiles.count >= Shortcuts.limit
         needsLayout = true
     }
 

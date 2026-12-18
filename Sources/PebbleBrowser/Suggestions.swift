@@ -4,7 +4,7 @@ import AppKit
 @MainActor
 final class Suggestions: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     struct Item {
-        enum Kind { case search, history, suggestion, url }
+        enum Kind { case search, history, suggestion, url, tab }
         let kind: Kind
         let title: String
         let detail: String
@@ -74,7 +74,20 @@ final class Suggestions: NSObject, NSTableViewDataSource, NSTableViewDelegate {
             list.append(Item(kind: isSearch ? .search : .url, title: text,
                              detail: isSearch ? "\(settings.searchEngineName) Search" : url.absoluteString, url: url))
         }
-        for entry in History.shared.search(text, limit: 4) {
+        // Open tabs that match: picking one switches to it instead of loading it again.
+        let lower = text.lowercased()
+        let active = Browser.focused?.activeTab
+        var tabURLs: Set<URL> = []
+        for tab in Browser.all.flatMap(\.tabs) where tab !== active && tabURLs.count < 2 {
+            guard let url = tab.currentURL, !tabURLs.contains(url),
+                  tab.title.lowercased().contains(lower) || url.absoluteString.lowercased().contains(lower) else { continue }
+            tabURLs.insert(url)
+            list.append(Item(kind: .tab, title: tab.title, detail: "Switch to tab", url: url))
+        }
+        if let keyword = settings.keywordSearch(text), !list.isEmpty {
+            list[0] = Item(kind: .search, title: text, detail: "\(keyword.name) Search", url: keyword.url)
+        }
+        for entry in History.shared.search(text, limit: 4) where !tabURLs.contains(URL(string: entry.url) ?? URL(fileURLWithPath: "/")) {
             guard let url = URL(string: entry.url) else { continue }
             list.append(Item(kind: .history, title: entry.title.isEmpty ? entry.url : entry.title, detail: entry.url, url: url))
         }
@@ -151,6 +164,7 @@ final class Suggestions: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         switch item.kind {
         case .search, .suggestion: icon.image = Icons.symbol("magnifyingglass", pointSize: 13)
         case .url: icon.image = Icons.symbol("globe", pointSize: 13)
+        case .tab: icon.image = Icons.symbol("square.on.square", pointSize: 13)
         case .history: icon.image = Icons.fit(Favicons.cached(for: item.url)) ?? Icons.symbol("clock", pointSize: 13)
         }
         icon.contentTintColor = .secondaryLabelColor

@@ -15,6 +15,13 @@ final class Tab: NSObject {
     /// The page in the web view is one of Pebble's error pages (kept out of history).
     private var showingErrorPage = false
     var favicon: NSImage?
+    /// Pinned tabs sit at the start of the tab bar as icons.
+    var isPinned = false
+    /// The http:// address of a page Pebble upgraded to https:// (HTTPS-only mode).
+    private var upgradedFrom: URL?
+    /// Hosts you chose to open over plain http this session.
+    static var allowedHTTP: Set<String> = []
+    private var isPrivate: Bool { browser?.isPrivate ?? false }
     private var observers: [NSKeyValueObservation] = []
     /// Media is playing in some frame (from the page helper script).
     private(set) var isPlayingMedia = false
@@ -41,6 +48,12 @@ final class Tab: NSObject {
     }
 
     var isLoaded: Bool { webView != nil }
+    var isShowingErrorPage: Bool { showingErrorPage }
+
+    static func isLocal(_ host: String) -> Bool {
+        host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".localhost")
+            || host.allSatisfy { $0.isNumber || $0 == "." } || host.contains(":")
+    }
     var isBlank: Bool { url == nil && webView == nil }
     var currentURL: URL? { webView?.url ?? url }
 
@@ -50,7 +63,7 @@ final class Tab: NSObject {
         if let webView { return webView }
         let webView = WKWebView(frame: .zero, configuration: browser!.webViewConfiguration())
         attach(webView)
-        webView.pageZoom = SettingsStore.shared.settings.defaultZoom
+        webView.pageZoom = SiteZoom.level(for: url)
         if let state = savedState {
             webView.interactionState = state
             savedState = nil
@@ -120,7 +133,7 @@ final class Tab: NSObject {
                 MainActor.assumeIsolated {
                     guard let self, let t = wv.title, !t.isEmpty else { return }
                     self.title = t
-                    if let u = wv.url { History.shared.updateTitle(u, title: t) }
+                    if let u = wv.url, !self.isPrivate { History.shared.updateTitle(u, title: t) }
                     self.browser?.tabDidChange(self, .title)
                 }
             },
@@ -153,6 +166,20 @@ extension Tab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         if action.shouldPerformDownload { decisionHandler(.download); return }
+        // HTTPS-only: try the secure version of plain-http pages first.
+        if SettingsStore.shared.settings.httpsOnly, action.targetFrame?.isMainFrame ?? true,
+           let url = action.request.url, url.scheme == "http", let host = url.host(),
+           !Tab.allowedHTTP.contains(host), !Tab.isLocal(host),
+           var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.scheme = "https"
+            if parts.port == 80 { parts.port = nil }
+            if let secure = parts.url {
+                decisionHandler(.cancel)
+                upgradedFrom = url
+                webView.load(URLRequest(url: secure))
+                return
+            }
+        }
         // Cmd-click a link: open it in a background tab.
         if action.navigationType == .linkActivated, action.modifierFlags.contains(.command),
            let url = action.request.url {
@@ -180,6 +207,8 @@ extension Tab: WKNavigationDelegate {
         guard let url = webView.url else { return }
         if isMuted { applyMute() }
         if showingErrorPage { showingErrorPage = false; return }
+        upgradedFrom = nil
+        guard !isPrivate else { return }
         History.shared.record(url, title: webView.title)
         guard SettingsStore.shared.settings.showFavicons else { return }
         Favicons.fetch(from: webView) { [weak self] image in
@@ -192,6 +221,7 @@ extension Tab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         mediaFrames.removeAll()
         if isPlayingMedia { isPlayingMedia = false }
+        if !showingErrorPage { webView.pageZoom = SiteZoom.level(for: webView.url) }
         favicon = Favicons.cached(for: webView.url)
         browser?.tabDidChange(self, [])
     }
@@ -222,6 +252,13 @@ extension Tab: WKNavigationDelegate {
         if e.domain == "WebKitErrorDomain" && (e.code == 102 || e.code == 204) { return }
         let failed = (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url ?? url
         guard let failed else { return }
+        if let original = upgradedFrom, original.host() == failed.host() {
+            // The secure version didn't load: ask before using plain http.
+            upgradedFrom = nil
+            showingErrorPage = true
+            ErrorPage.show(in: webView, url: original, kind: .noHTTPS)
+            return
+        }
         showingErrorPage = true
         ErrorPage.show(in: webView, url: failed, kind: ErrorPage.Kind(e))
     }

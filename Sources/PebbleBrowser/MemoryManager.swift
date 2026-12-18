@@ -20,7 +20,12 @@ final class MemoryManager {
         }
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.backgroundTabs().forEach { self?.unloadIfQuiet($0) } }
+            MainActor.assumeIsolated {
+                self?.backgroundTabs().forEach { self?.unloadIfQuiet($0) }
+                // Cached icons and responses reload from disk or the network when needed.
+                Favicons.trim()
+                URLCache.shared.removeAllCachedResponses()
+            }
         }
         source.resume()
         pressure = source

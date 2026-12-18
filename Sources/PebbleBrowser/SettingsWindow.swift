@@ -543,6 +543,8 @@ private struct GeneralPage: View {
                     .textFieldStyle(.roundedBorder).frame(width: 260)
             }
             SwitchRow(label: "Reopen your tabs when Pebble starts", isOn: $store.settings.restoreSession)
+            SwitchRow(label: "Show shortcuts on the New Tab page", isOn: $store.settings.showShortcuts)
+            DefaultBrowserRow()
             Row(label: "Default page zoom") {
                 Picker("", selection: $store.settings.defaultZoom) {
                     ForEach([0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5], id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
@@ -567,6 +569,8 @@ private struct GeneralPage: View {
                 }
             }
             SwitchRow(label: "Show search suggestions while typing", isOn: $store.settings.searchSuggestions)
+            Row(label: "Keywords", detail: Settings.keywords.map { "\($0.key) → \($0.name)" }.joined(separator: ", ")
+                + ". Type a keyword, a space, then your search.") { EmptyView() }
         }
     }
 }
@@ -621,6 +625,12 @@ private struct PrivacyPage: View {
     @State private var message = ""
     var body: some View {
         Card(footer: message.isEmpty ? nil : message) {
+            SwitchRow(label: "HTTPS-only mode", detail: "Opens sites securely, and asks before using an insecure connection.",
+                      isOn: Binding(get: { SettingsStore.shared.settings.httpsOnly },
+                                    set: { SettingsStore.shared.settings.httpsOnly = $0 }))
+            SwitchRow(label: "Clear browsing data when Pebble quits", detail: "History, cookies and site data. Your tabs still reopen.",
+                      isOn: Binding(get: { SettingsStore.shared.settings.clearOnQuit },
+                                    set: { SettingsStore.shared.settings.clearOnQuit = $0 }))
             Row(label: "History", detail: "Pages you've visited, used for suggestions and shortcuts.") {
                 Button("Clear History") { History.shared.clear(); message = "History cleared." }
             }
@@ -808,5 +818,30 @@ struct QuickLookView: View {
         }
         .padding(18)
         .frame(width: 360)
+    }
+}
+
+/// Shows whether Pebble opens links from other apps, with a button to make it so.
+private struct DefaultBrowserRow: View {
+    @State private var isDefault = DefaultBrowserRow.check()
+
+    var body: some View {
+        Row(label: "Default browser", detail: isDefault ? "Pebble opens links from other apps." : "Links from other apps open somewhere else.") {
+            Button("Make Default") {
+                let app = Bundle.main.bundleURL
+                NSWorkspace.shared.setDefaultApplication(at: app, toOpenURLsWithScheme: "http") { _ in
+                    NSWorkspace.shared.setDefaultApplication(at: app, toOpenURLsWithScheme: "https") { _ in
+                        DispatchQueue.main.async { isDefault = DefaultBrowserRow.check() }
+                    }
+                }
+            }
+            .disabled(isDefault)
+        }
+        .onAppear { isDefault = DefaultBrowserRow.check() }
+    }
+
+    static func check() -> Bool {
+        NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)?.standardizedFileURL
+            == Bundle.main.bundleURL.standardizedFileURL
     }
 }

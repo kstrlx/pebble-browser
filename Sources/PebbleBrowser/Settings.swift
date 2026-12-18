@@ -66,6 +66,12 @@ struct Settings: Codable, Equatable {
     var searchEngine: SearchEngine = .google
     var customSearchURL = "https://www.google.com/search?q=%s"
     var searchSuggestions = true
+    /// Load sites over HTTPS; warn before falling back to an insecure connection.
+    var httpsOnly = false
+    /// Delete history, cookies and site data every time Pebble quits.
+    var clearOnQuit = false
+    /// Show the shortcut tiles on the New Tab page.
+    var showShortcuts = true
     var restoreSession = true
     var defaultZoom: Double = 1.0
     /// Check GitHub for a newer Pebble once a day and offer to install it.
@@ -154,10 +160,34 @@ struct Settings: Codable, Equatable {
         }
     }
 
-    /// Turns address-bar input into a URL: a full URL, a bare domain, or a search.
+    /// Address-bar keywords: "yt cats" searches YouTube, "wiki pebble" searches Wikipedia.
+    static let keywords: [(key: String, name: String, url: String)] = [
+        ("yt", "YouTube", "https://www.youtube.com/results?search_query=%s"),
+        ("wiki", "Wikipedia", "https://en.wikipedia.org/w/index.php?search=%s"),
+        ("gh", "GitHub", "https://github.com/search?q=%s"),
+        ("reddit", "Reddit", "https://www.reddit.com/search/?q=%s"),
+        ("maps", "Google Maps", "https://www.google.com/maps/search/%s"),
+        ("img", "Google Images", "https://www.google.com/search?tbm=isch&q=%s"),
+    ]
+
+    /// The keyword search for input like "yt cats", if it starts with a keyword.
+    func keywordSearch(_ input: String) -> (name: String, url: URL)? {
+        let text = input.trimmingCharacters(in: .whitespaces)
+        guard let space = text.firstIndex(of: " ") else { return nil }
+        let key = text[..<space].lowercased()
+        let query = text[space...].trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty, let k = Self.keywords.first(where: { $0.key == key }) else { return nil }
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#")
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? query
+        return URL(string: k.url.replacingOccurrences(of: "%s", with: encoded)).map { (k.name, $0) }
+    }
+
+    /// Turns address-bar input into a URL: a full URL, a bare domain, a keyword search, or a search.
     func resolve(_ input: String) -> URL? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return nil }
+        if let keyword = keywordSearch(text) { return keyword.url }
         if text.contains("://"), let url = URL(string: text) { return url }
         if text.hasPrefix("about:") || text.hasPrefix("data:") { return URL(string: text) }
         if !text.contains(" ") {

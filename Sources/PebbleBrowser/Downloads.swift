@@ -80,6 +80,8 @@ final class Downloads: NSObject, ObservableObject, WKDownloadDelegate {
             item.state = .done
             item.fraction = 1
             DistributedNotificationCenter.default().post(name: .init("com.apple.DownloadFileFinished"), object: item.file?.path)
+            // Bounce the Dock icon once if you're in another app.
+            if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
         }
         changed()
     }

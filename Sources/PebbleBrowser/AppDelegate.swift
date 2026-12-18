@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -35,6 +36,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func newWindow(_ sender: Any?) { Browser.openWindow(url: nil) }
+    @objc func showShortcuts(_ sender: Any?) { ShortcutsSheet.show() }
+
+    /// With "Clear browsing data when Pebble quits" on, wipes history and site data before quitting.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Browser.saveAll()
+        guard SettingsStore.shared.settings.clearOnQuit else { return .terminateNow }
+        History.shared.clear()
+        WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 

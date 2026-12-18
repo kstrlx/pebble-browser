@@ -12,6 +12,12 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
     private static weak var lastFocused: Browser?
 
     var settings: Settings { SettingsStore.shared.settings }
+    /// Private windows keep no history, cookies or site data after they close.
+    let isPrivate: Bool
+    /// Extensions never see private windows or their tabs.
+    private var ext: WKWebExtensionController? { isPrivate ? nil : extensions.controller }
+    private lazy var privateStore = WKWebsiteDataStore.nonPersistent()
+    private let privateBadge = ToolbarButton(symbol: "eye.slash", label: "Private window: no history or cookies are kept")
     private(set) var tabs: [Tab] = []
     private(set) weak var activeTab: Tab?
     private let userContent = WKUserContentController()
@@ -42,7 +48,8 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
     private var mouseMonitor: Any?
     private var hideWork: DispatchWorkItem?
 
-    init() {
+    init(private isPrivate: Bool = false) {
+        self.isPrivate = isPrivate
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -69,7 +76,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         wireUp()
         applySettings()
         memory = MemoryManager(browser: self)
-        extensions.controller.didOpenWindow(self)
+        ext?.didOpenWindow(self)
 
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
@@ -94,9 +101,9 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
 
     func webViewConfiguration() -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
+        config.websiteDataStore = isPrivate ? privateStore : .default()
         config.userContentController = userContent
-        config.webExtensionController = extensions.controller
+        if !isPrivate { config.webExtensionController = extensions.controller }
         config.mediaTypesRequiringUserActionForPlayback = settings.blockAutoplay ? .all : []
         config.preferences.isElementFullscreenEnabled = true
         // Without a Safari version token some sites (Google included) serve fallback pages.
@@ -149,10 +156,13 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
     }
 
     private func insert(_ tab: Tab, after: Tab?, select: Bool, at fixedIndex: Int? = nil) {
-        let index = fixedIndex.map { min($0, tabs.count) }
+        let raw = fixedIndex.map { min($0, tabs.count) }
             ?? after.flatMap { tabs.firstIndex(of: $0) }.map { $0 + 1 } ?? tabs.count
+        // Pinned tabs stay together at the start.
+        let pinnedCount = tabs.filter(\.isPinned).count
+        let index = tab.isPinned ? min(raw, pinnedCount) : max(raw, pinnedCount)
         tabs.insert(tab, at: index)
-        extensions.controller.didOpenTab(tab)
+        ext?.didOpenTab(tab)
         if select { self.select(tab) } else { rebuildTabStrip() }
         scheduleSave()
     }
@@ -164,7 +174,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         activeTab = tab
         tab.lastActive = Date()
         showActiveTab()
-        extensions.controller.didActivateTab(tab, previousActiveTab: previous)
+        ext?.didActivateTab(tab, previousActiveTab: previous)
         memory.enforceCap()
         scheduleSave()
     }
@@ -211,7 +221,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         let wasActive = tab === activeTab
         tabs.remove(at: index)
         tab.unload()
-        extensions.controller.didCloseTab(tab, windowIsClosing: false)
+        ext?.didCloseTab(tab, windowIsClosing: false)
         if tabs.isEmpty { activeTab = nil; window?.performClose(nil); return }
         if wasActive {
             activeTab = nil
@@ -224,11 +234,13 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
 
     func moveTab(_ tab: Tab, to newIndex: Int) {
         guard let old = tabs.firstIndex(of: tab) else { return }
-        let target = max(0, min(newIndex, tabs.count - 1))
+        let pinnedCount = tabs.filter(\.isPinned).count
+        // Pinned and unpinned tabs each move only within their own group.
+        let target = tab.isPinned ? max(0, min(newIndex, pinnedCount - 1)) : max(pinnedCount, min(newIndex, tabs.count - 1))
         guard target != old else { return }
         tabs.remove(at: old)
         tabs.insert(tab, at: target)
-        extensions.controller.didMoveTab(tab, from: old, in: self)
+        ext?.didMoveTab(tab, from: old, in: self)
         rebuildTabStrip()
         scheduleSave()
     }
@@ -236,7 +248,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
     func tabDidChange(_ tab: Tab, _ changes: WKWebExtension.TabChangedProperties) {
         rebuildTabStrip()
         if tab === activeTab { updateToolbar() }
-        if !changes.isEmpty { extensions.controller.didChangeTabProperties(changes, for: tab) }
+        if !changes.isEmpty { ext?.didChangeTabProperties(changes, for: tab) }
         if changes.contains(.URL) || changes.contains(.title) { scheduleSave() }
     }
 
@@ -261,6 +273,17 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(url.absoluteString, forType: .string)
             }
+            if CleanLink.clean(url) != url {
+                add("Copy Clean Link") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(CleanLink.clean(url).absoluteString, forType: .string)
+                }
+            }
+        }
+        menu.addItem(.separator())
+        add(tab.isPinned ? "Unpin Tab" : "Pin Tab") { [weak self] in self?.togglePin(tab) }
+        if tab.webView != nil {
+            add(tab.isMuted ? "Unmute Tab" : "Mute Tab") { tab.toggleMute() }
         }
         menu.addItem(.separator())
         add("Close Tab") { [weak self] in self?.close(tab) }
@@ -278,7 +301,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
 
     // MARK: Session
 
-    struct SavedTab: Codable { var url: String?; var title: String; var state: Data? }
+    struct SavedTab: Codable { var url: String?; var title: String; var state: Data?; var pinned: Bool? }
     struct Session: Codable { var tabs: [SavedTab]; var active: Int }
     private struct SessionFile: Codable { var windows: [Session] }
     private static var sessionFile: URL { Settings.dir.appendingPathComponent("session.json") }
@@ -300,22 +323,24 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         }
         for saved in session.tabs {
             let tab = Tab(browser: self, url: saved.url.flatMap(URL.init(string:)), title: saved.title, state: saved.state)
+            tab.isPinned = saved.pinned ?? false
             tabs.append(tab)
-            extensions.controller.didOpenTab(tab)
+            ext?.didOpenTab(tab)
         }
         // Only the active tab loads now; the rest load when clicked.
         select(tabs[min(max(session.active, 0), tabs.count - 1)])
     }
 
     private var snapshot: Session {
-        Session(tabs: tabs.map { SavedTab(url: $0.currentURL?.absoluteString, title: $0.title, state: $0.stateData) },
+        Session(tabs: tabs.map { SavedTab(url: $0.currentURL?.absoluteString, title: $0.title, state: $0.stateData,
+                                          pinned: $0.isPinned ? true : nil) },
                 active: activeTab.flatMap { tabs.firstIndex(of: $0) } ?? 0)
     }
 
     /// Saves every open window's tabs.
     static func saveAll() {
         saveWork?.cancel()
-        let file = SessionFile(windows: all.map(\.snapshot).filter { !$0.tabs.isEmpty })
+        let file = SessionFile(windows: all.filter { !$0.isPrivate }.map(\.snapshot).filter { !$0.tabs.isEmpty })
         if let data = try? JSONEncoder().encode(file) { try? data.write(to: sessionFile, options: .atomic) }
     }
 
@@ -330,7 +355,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
 
     func windowWillClose(_ notification: Notification) {
         // Closing one of several windows drops its tabs; closing the last keeps them for next launch.
-        if Browser.all.count > 1 {
+        if Browser.all.filter({ !$0.isPrivate }).count > 1 || isPrivate {
             Browser.all.removeAll { $0 === self }
             Browser.saveAll()
         } else {
@@ -341,12 +366,12 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         userContent.removeScriptMessageHandler(forName: "pebble")
         suggestions.hide()
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
-        extensions.controller.didCloseWindow(self)
+        ext?.didCloseWindow(self)
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
         Browser.lastFocused = self
-        extensions.controller.didFocusWindow(self)
+        ext?.didFocusWindow(self)
     }
     func windowDidEnterFullScreen(_ notification: Notification) { chrome.fullScreen = true }
     func windowDidExitFullScreen(_ notification: Notification) { chrome.fullScreen = false }
@@ -365,7 +390,10 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
             button.action = action
         }
         downloadsButton.isHidden = Downloads.shared.items.isEmpty
-        chrome.endButtons = [downloadsButton, extensionsButton, lookButton, menuButton]
+        privateBadge.isHidden = !isPrivate
+        privateBadge.isEnabled = true
+        privateBadge.contentTintColor = .systemPurple
+        chrome.endButtons = [privateBadge, downloadsButton, extensionsButton, lookButton, menuButton]
         chrome.tabStrip.newTabButton.target = self
         chrome.tabStrip.newTabButton.action = #selector(newTab(_:))
         address.delegate = self
@@ -392,7 +420,11 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
             guard let self, let url = self.settings.resolve(text) else { return }
             self.go(to: url)
         }
-        suggestions.onPick = { [weak self] item in self?.go(to: item.url) }
+        suggestions.onPick = { [weak self] item in self?.pick(item, newTab: false) }
+        address.onPasteAndGo = { [weak self] text in
+            guard let self, let url = self.settings.resolve(text) else { return }
+            self.go(to: url)
+        }
     }
 
     private func rebuildTabStrip(animated: Bool = false) {
@@ -404,7 +436,8 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
             view.joinsBelow = s.layout != .tabsBelow
             view.configure(title: tab.title, icon: s.showFavicons ? tab.favicon : nil, selected: tab === activeTab,
                            loaded: tab.isLoaded || tab === activeTab, loading: tab.webView?.isLoading ?? false,
-                           audio: tab.isMuted ? .muted : (tab.isPlayingMedia ? .playing : .none), settings: s)
+                           audio: tab.isMuted ? .muted : (tab.isPlayingMedia ? .playing : .none), pinned: tab.isPinned,
+                           settings: s)
             return view
         }
         let alive = Set(tabs.map(ObjectIdentifier.init))
@@ -523,7 +556,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
             return true
         case #selector(NSResponder.insertNewline(_:)):
             let newTab = NSEvent.modifierFlags.contains(.command)
-            if suggestions.isVisible, let item = suggestions.selected { go(to: item.url, newTab: newTab) }
+            if suggestions.isVisible, let item = suggestions.selected { pick(item, newTab: newTab) }
             else if let url = settings.resolve(address.stringValue) { go(to: url, newTab: newTab) }
             return true
         case #selector(NSResponder.deleteBackward(_:)):
@@ -536,6 +569,12 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
                 return true
             }
             return false
+        case #selector(NSResponder.deleteForward(_:)) where NSEvent.modifierFlags.contains(.shift):
+            // ⇧⌦ removes a history suggestion, like Chrome.
+            guard suggestions.isVisible, let item = suggestions.selected, item.kind == .history else { return false }
+            History.shared.delete(item.url.absoluteString)
+            suggestions.update(query: typedText)
+            return true
         case #selector(NSResponder.cancelOperation(_:)):
             if suggestions.isVisible { suggestions.hide(); address.stringValue = typedText }
             else if let webView = activeTab?.webView { window?.makeFirstResponder(webView) }
@@ -543,6 +582,34 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         default:
             return false
         }
+    }
+
+    /// Opens a suggestion. "Switch to tab" suggestions jump to the open tab instead.
+    private func pick(_ item: Suggestions.Item, newTab: Bool) {
+        if item.kind == .tab, let (browser, tab) = Browser.findTab(url: item.url) {
+            suggestions.hide()
+            address.stringValue = ""
+            addressBar.setFocused(false)
+            browser.select(tab)
+            browser.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        go(to: item.url, newTab: newTab)
+    }
+
+    static func findTab(url: URL) -> (Browser, Tab)? {
+        for browser in all { if let tab = browser.tabs.first(where: { $0.currentURL == url }) { return (browser, tab) } }
+        return nil
+    }
+
+    func togglePin(_ tab: Tab) {
+        guard let old = tabs.firstIndex(of: tab) else { return }
+        tabs.remove(at: old)
+        tab.isPinned.toggle()
+        let pinnedCount = tabs.filter(\.isPinned).count
+        tabs.insert(tab, at: pinnedCount)
+        rebuildTabStrip(animated: true)
+        scheduleSave()
     }
 
     private func go(to url: URL, newTab: Bool = false) {
@@ -644,9 +711,17 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         guard let webView = activeTab?.webView else { return }
         if webView.isLoading { webView.stopLoading() } else { webView.reload() }
     }
-    @objc func zoomIn(_ sender: Any?) { activeTab?.webView.map { $0.pageZoom = min($0.pageZoom + 0.1, 3) } }
-    @objc func zoomOut(_ sender: Any?) { activeTab?.webView.map { $0.pageZoom = max($0.pageZoom - 0.1, 0.3) } }
-    @objc func zoomReset(_ sender: Any?) { activeTab?.webView?.pageZoom = settings.defaultZoom }
+    @objc func zoomIn(_ sender: Any?) { setZoom { min($0 + 0.1, 3) } }
+    @objc func zoomOut(_ sender: Any?) { setZoom { max($0 - 0.1, 0.3) } }
+    @objc func zoomReset(_ sender: Any?) { setZoom { _ in self.settings.defaultZoom } }
+
+    /// Changes the zoom and remembers it for this site.
+    private func setZoom(_ change: (Double) -> Double) {
+        guard let webView = activeTab?.webView else { return }
+        let level = (change(Double(webView.pageZoom)) * 100).rounded() / 100
+        webView.pageZoom = level
+        SiteZoom.set(level, for: webView.url)
+    }
     @objc func nextTab(_ sender: Any?) { cycleTab(1) }
     @objc func previousTab(_ sender: Any?) { cycleTab(-1) }
     @objc func selectTabNumber(_ sender: NSMenuItem) {
@@ -682,15 +757,63 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
     }
 
     @objc func newWindow(_ sender: Any?) { Browser.openWindow(url: nil) }
+    @objc func newPrivateWindow(_ sender: Any?) { Browser.openWindow(url: nil, private: true) }
 
     /// Opens a new browser window with one tab.
     @discardableResult
-    static func openWindow(url: URL?) -> Browser {
-        let browser = Browser()
+    static func openWindow(url: URL?, private isPrivate: Bool = false) -> Browser {
+        let browser = Browser(private: isPrivate)
         browser.showWindow(nil)
         browser.openTab(url: url)
         browser.setExtensionButtons()
         return browser
+    }
+
+    /// ⇧⌘A: search the open tabs in every window.
+    @objc func searchTabs(_ sender: Any?) {
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = NSHostingController(rootView: TabSearchView { browser, tab in
+            popover.performClose(nil)
+            browser.select(tab)
+            browser.window?.makeKeyAndOrderFront(nil)
+        })
+        let anchor = chrome.tabStrip.newTabButton
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+    }
+
+    @objc func copyCleanLink(_ sender: Any?) {
+        guard let url = activeTab?.currentURL else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(CleanLink.clean(url).absoluteString, forType: .string)
+    }
+
+    @objc func printPage(_ sender: Any?) {
+        guard let webView = activeTab?.webView, let window else { return }
+        let op = webView.printOperation(with: .shared)
+        op.view?.frame = webView.bounds
+        op.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+    }
+
+    /// ⌘S: saves the page as a Web Archive (opens in Safari or Pebble with everything included).
+    @objc func savePage(_ sender: Any?) {
+        guard let tab = activeTab, let webView = tab.webView, let window else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.webArchive]
+        panel.nameFieldStringValue = tab.title.replacingOccurrences(of: "/", with: "-") + ".webarchive"
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { return }
+            webView.createWebArchiveData { result in
+                if case .success(let data) = result { try? data.write(to: url) }
+            }
+        }
+    }
+
+    @objc func reloadIgnoringCache(_ sender: Any?) { activeTab?.webView?.reloadFromOrigin() }
+
+    /// Esc while a page is loading stops it.
+    override func cancelOperation(_ sender: Any?) {
+        if let webView = activeTab?.webView, webView.isLoading { webView.stopLoading() }
     }
 
     @objc private func showDownloads(_ sender: Any?) {
@@ -724,6 +847,12 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         switch kind {
         case "link":
             if tab === activeTab { card.showLink(body["u"] as? String ?? "") }
+        case "allowhttp":
+            // Only from Pebble's own "doesn't support a secure connection" page.
+            guard message.frameInfo.isMainFrame, tab.isShowingErrorPage,
+                  let u = (body["u"] as? String).flatMap(URL.init(string:)), let host = u.host() else { return }
+            Tab.allowedHTTP.insert(host)
+            navigate(tab, to: u)
         case "media":
             tab.mediaChanged(frame: body["f"] as? String ?? "", playing: body["p"] as? Bool ?? false, info: message.frameInfo)
         default: break

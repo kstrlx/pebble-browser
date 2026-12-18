@@ -21,10 +21,15 @@ enum MainMenu {
 
         main.addItem(submenu("File", [
             item("New Window", #selector(Browser.newWindow(_:)), "n"),
+            item("New Private Window", #selector(Browser.newPrivateWindow(_:)), "n", [.command, .shift]),
             item("New Tab", #selector(Browser.newTab(_:)), "t"),
             item("Reopen Closed Tab", #selector(Browser.reopenClosedTab(_:)), "t", [.command, .shift]),
             item("Duplicate Tab", #selector(Browser.duplicateTab(_:))),
             item("Open Location…", #selector(Browser.focusAddress(_:)), "l"),
+            item("Search Tabs…", #selector(Browser.searchTabs(_:)), "a", [.command, .shift]),
+            .separator(),
+            item("Save Page As…", #selector(Browser.savePage(_:)), "s"),
+            item("Print…", #selector(Browser.printPage(_:)), "p"),
             .separator(),
             item("Close Tab", #selector(Browser.closeTab(_:)), "w"),
         ]))
@@ -35,6 +40,7 @@ enum MainMenu {
             .separator(),
             item("Cut", #selector(NSText.cut(_:)), "x"),
             item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Copy Clean Link", #selector(Browser.copyCleanLink(_:)), "c", [.command, .shift]),
             item("Paste", #selector(NSText.paste(_:)), "v"),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
             .separator(),
@@ -45,6 +51,7 @@ enum MainMenu {
 
         main.addItem(submenu("View", [
             item("Reload Page", #selector(Browser.reloadPage(_:)), "r"),
+            item("Reload Without Cache", #selector(Browser.reloadIgnoringCache(_:)), "r", [.command, .shift]),
             item("Reload Custom CSS and Scripts", #selector(Browser.reloadCustomizationsAction(_:)), "r", [.command, .option]),
             .separator(),
             item("Show or Hide Bookmarks Bar", #selector(Browser.toggleBookmarksBar(_:)), "b", [.command, .shift]),
@@ -85,6 +92,9 @@ enum MainMenu {
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             .separator(),
         ] + tabItems))
+        main.addItem(submenu("Help", [
+            item("Keyboard Shortcuts", #selector(AppDelegate.showShortcuts(_:)), "/"),
+        ]))
 
         return main
     }
