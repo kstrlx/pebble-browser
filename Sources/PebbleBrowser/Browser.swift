@@ -1,7 +1,8 @@
 import AppKit
 import WebKit
 
-/// The browser window: tab strip, toolbar, bookmarks bar, page area. Also the extension "window".
+/// The browser window: chrome (tabs, toolbar, bookmarks, find) above a page card.
+/// Also the extension "window".
 @MainActor
 final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     var settings: Settings { SettingsStore.shared.settings }
@@ -13,53 +14,44 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     private var saveWork: DispatchWorkItem?
     private var closedTabs: [(url: URL?, title: String, state: Data?, index: Int)] = []
 
-    // Tab strip
-    private let stripSolid = ColorView { Palette.strip }
-    private let stripBlur = NSVisualEffectView()
-    private let tabRow = NSView()
-    private var tabRowHeight: NSLayoutConstraint!
-    private let tabStrip = NSStackView()
-    private var tabStripLeading: NSLayoutConstraint!
-    private var tabStripWidth: NSLayoutConstraint!
+    private let root = RootView()
+    private var chrome: ChromeView { root.chrome }
+    private var card: CardView { root.card }
     private var tabViews: [ObjectIdentifier: TabView] = [:]
-    private let newTabButton = ToolbarButton(symbol: "plus", label: "New Tab")
-
-    // Toolbar
-    private let backButton = ToolbarButton(symbol: "arrow.left", label: "Back")
-    private let forwardButton = ToolbarButton(symbol: "arrow.right", label: "Forward")
-    private let reloadButton = ToolbarButton(symbol: "arrow.clockwise", label: "Reload")
+    private let backButton = ToolbarButton(symbol: "arrow.left", label: "Back (⌘[)")
+    private let forwardButton = ToolbarButton(symbol: "arrow.right", label: "Forward (⌘])")
+    private let reloadButton = ToolbarButton(symbol: "arrow.clockwise", label: "Reload (⌘R)")
     private let homeButton = ToolbarButton(symbol: "house", label: "Home")
-    private let addressBar = AddressBar()
-    private var address: AddressField { addressBar.field }
-    private let pinnedBar = NSStackView()
     private var extensionButtons: [String: ExtensionButton] = [:]
     private let extensionsButton = ToolbarButton(symbol: "puzzlepiece.extension", label: "Extensions")
     private let menuButton = ToolbarButton(symbol: "line.3.horizontal", label: "Menu")
-    private let bookmarksBar = BookmarksBar()
-    private let progress = ProgressLine()
-
-    // Page area
-    private let findBar = FindBar()
-    private let content = NSView()
+    private let lookButton = ToolbarButton(symbol: "paintpalette", label: "Pebble Look")
+    private var addressBar: AddressBar { chrome.address }
+    private var address: AddressField { chrome.address.field }
+    private var findBar: FindBar { chrome.findBar }
     private let newTabView = NewTabView()
     private lazy var suggestions = Suggestions(field: addressBar)
     private var typedText = ""
+    private var mouseMonitor: Any?
+    private var hideWork: DispatchWorkItem?
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.minSize = NSSize(width: 560, height: 320)
+        window.minSize = NSSize(width: 620, height: 360)
         window.tabbingMode = .disallowed
+        window.acceptsMouseMovedEvents = true
         super.init(window: window)
         window.delegate = self
+        window.contentView = root
         if !window.setFrameUsingName("PebbleBrowserMain") { window.center() }
         window.setFrameAutosaveName("PebbleBrowserMain")
         extensions.browser = self
         UserScripts.install(into: userContent)
-        buildUI()
+        wireUp()
         applySettings()
         memory = MemoryManager(browser: self)
         extensions.controller.didOpenWindow(self)
@@ -71,7 +63,12 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
             }
         }
         NotificationCenter.default.addObserver(forName: .bookmarksChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.bookmarksBar.reload(); self?.applySettings() }
+            MainActor.assumeIsolated { self?.chrome.bookmarks.reload(); self?.applySettings() }
+        }
+        // Auto-hide toolbar: show it when the mouse reaches the top edge.
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+            MainActor.assumeIsolated { self?.trackAutoHide() }
+            return event
         }
     }
 
@@ -95,25 +92,30 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         activeTab?.webView?.reload()
     }
 
+    /// Applies every look setting. Called at start and after any settings change.
     private func applySettings() {
         let s = settings
-        switch s.theme {
-        case .system: NSApp.appearance = nil
+        switch s.mode {
+        case .auto: NSApp.appearance = nil
         case .light: NSApp.appearance = NSAppearance(named: .aqua)
         case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
         }
-        stripBlur.isHidden = !s.translucentToolbar
-        stripSolid.isHidden = s.translucentToolbar
-        tabRowHeight.constant = s.tabHeight + 10
-        bookmarksBar.isHidden = !s.showBookmarksBar || bookmarksBar.isEmpty
+        let system = s.windowButtons == .system
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            window?.standardWindowButton(kind)?.isHidden = !system
+        }
+        chrome.configure(s, bookmarksVisible: s.showBookmarksBar && !chrome.bookmarks.isEmpty)
+        card.flush = s.flushPage
         homeButton.isHidden = !s.showHomeButton
-        progress.color = s.accentColor
-        addressBar.accent = s.accentColor
+        addressBar.centered = s.centerURL
+        addressBar.restyle()
         tabViews.values.forEach { $0.removeFromSuperview() }
         tabViews.removeAll()
-        rebuildTabStrip()
+        rebuildTabStrip(animated: false)
         setExtensionButtons()
         updateToolbar()
+        root.autoHide = s.layout == .autoHide
+        root.restyleAll()
     }
 
     // MARK: Tabs
@@ -139,7 +141,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     func select(_ tab: Tab) {
-        if tab === activeTab, !content.subviews.isEmpty { return }
+        if tab === activeTab, card.page != nil { return }
         let previous = activeTab
         previous?.lastActive = Date()
         activeTab = tab
@@ -152,8 +154,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
 
     private func showActiveTab() {
         guard let tab = activeTab else { return }
-        content.subviews.forEach { $0.removeFromSuperview() }
-        findBar.isHidden = true
+        chrome.showFind = false
         let view: NSView
         if tab.isBlank {
             newTabView.reload { [weak self, weak tab] url in
@@ -164,14 +165,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         } else {
             view = tab.load()
         }
-        view.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(view)
-        NSLayoutConstraint.activate([
-            view.topAnchor.constraint(equalTo: content.topAnchor),
-            view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-        ])
+        card.show(view)
         rebuildTabStrip()
         updateToolbar()
         tabProgressChanged(tab)
@@ -225,7 +219,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     func tabProgressChanged(_ tab: Tab) {
         guard tab === activeTab else { return }
         let webView = tab.webView
-        progress.set(webView?.estimatedProgress ?? 0, loading: webView?.isLoading ?? false)
+        card.progress.set(webView?.estimatedProgress ?? 0, loading: webView?.isLoading ?? false)
     }
 
     func tabMenu(for tab: Tab) -> NSMenu {
@@ -294,188 +288,130 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
     }
 
+
     func windowWillClose(_ notification: Notification) {
         saveSession()
         suggestions.hide()
+        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         extensions.controller.didCloseWindow(self)
     }
 
     func windowDidBecomeKey(_ notification: Notification) { extensions.controller.didFocusWindow(self) }
-    func windowWillEnterFullScreen(_ notification: Notification) { tabStripLeading.constant = 8 }
-    func windowWillExitFullScreen(_ notification: Notification) { tabStripLeading.constant = 78 }
+    func windowDidEnterFullScreen(_ notification: Notification) { chrome.fullScreen = true }
+    func windowDidExitFullScreen(_ notification: Notification) { chrome.fullScreen = false }
     func windowDidResize(_ notification: Notification) { suggestions.hide() }
 
     // MARK: Layout
 
-    private func buildUI() {
-        let root = NSView()
-        window!.contentView = root
-
-        // Tab strip: darker band behind the traffic lights and tabs.
-        stripBlur.material = .titlebar
-        stripBlur.blendingMode = .behindWindow
-        stripBlur.state = .followsWindowActiveState
-        tabStrip.orientation = .horizontal
-        tabStrip.distribution = .fillEqually
-        tabStrip.spacing = 0
-        newTabButton.target = self
-        newTabButton.action = #selector(newTab(_:))
-        [stripSolid, stripBlur, tabStrip, newTabButton].forEach {
-            $0.translatesAutoresizingMaskIntoConstraints = false
-            tabRow.addSubview($0)
-        }
-        tabRowHeight = tabRow.heightAnchor.constraint(equalToConstant: 38)
-        tabStripLeading = tabStrip.leadingAnchor.constraint(equalTo: tabRow.leadingAnchor, constant: 78)
-        tabStripWidth = tabStrip.widthAnchor.constraint(equalToConstant: 240)
-        tabStripWidth.priority = .defaultLow
-        NSLayoutConstraint.activate([
-            tabRowHeight, tabStripLeading, tabStripWidth,
-            tabStrip.topAnchor.constraint(equalTo: tabRow.topAnchor, constant: 6),
-            tabStrip.bottomAnchor.constraint(equalTo: tabRow.bottomAnchor),
-            newTabButton.leadingAnchor.constraint(equalTo: tabStrip.trailingAnchor, constant: 6),
-            newTabButton.centerYAnchor.constraint(equalTo: tabStrip.centerYAnchor),
-            newTabButton.trailingAnchor.constraint(lessThanOrEqualTo: tabRow.trailingAnchor, constant: -10),
-        ])
-        for bg in [stripSolid, stripBlur] as [NSView] {
-            NSLayoutConstraint.activate([
-                bg.topAnchor.constraint(equalTo: tabRow.topAnchor),
-                bg.bottomAnchor.constraint(equalTo: tabRow.bottomAnchor),
-                bg.leadingAnchor.constraint(equalTo: tabRow.leadingAnchor),
-                bg.trailingAnchor.constraint(equalTo: tabRow.trailingAnchor),
-            ])
-        }
-
-        // Toolbar: same colour as the selected tab.
-        address.delegate = self
+    private func wireUp() {
+        chrome.navButtons = [backButton, forwardButton, reloadButton, homeButton]
         for (button, action) in [(backButton, #selector(goBack(_:))), (forwardButton, #selector(goForward(_:))),
                                  (reloadButton, #selector(reloadPage(_:))), (homeButton, #selector(goHome(_:))),
                                  (extensionsButton, #selector(showExtensionsMenu(_:))),
-                                 (menuButton, #selector(showMenu(_:)))] {
+                                 (menuButton, #selector(showMenu(_:))), (lookButton, #selector(showLook(_:)))] {
             button.target = self
             button.action = action
         }
+        chrome.endButtons = [extensionsButton, lookButton, menuButton]
+        chrome.tabStrip.newTabButton.target = self
+        chrome.tabStrip.newTabButton.action = #selector(newTab(_:))
+        address.delegate = self
         addressBar.star.target = self
         addressBar.star.action = #selector(bookmarkPage(_:))
         backButton.menuProvider = { [weak self] in self?.historyMenu(back: true) }
         forwardButton.menuProvider = { [weak self] in self?.historyMenu(back: false) }
-        pinnedBar.orientation = .horizontal
-        pinnedBar.spacing = 2
 
-        let navGroup = NSStackView(views: [backButton, forwardButton, reloadButton, homeButton])
-        navGroup.spacing = 2
-        let endGroup = NSStackView(views: [pinnedBar, extensionsButton, menuButton])
-        endGroup.spacing = 2
-        let toolbar = NSStackView(views: [navGroup, addressBar, endGroup])
-        toolbar.orientation = .horizontal
-        toolbar.spacing = 8
-        toolbar.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
-        toolbar.heightAnchor.constraint(equalToConstant: 40).isActive = true
-
-        bookmarksBar.open = { [weak self] url, newTab in
+        chrome.bookmarks.open = { [weak self] url, newTab in
             guard let self else { return }
             if newTab || self.activeTab == nil { self.openTab(url: url, select: false, after: self.activeTab) }
             else if let tab = self.activeTab { self.navigate(tab, to: url) }
         }
-        bookmarksBar.reload()
+        chrome.bookmarks.reload()
 
-        let lower = NSStackView(views: [toolbar, bookmarksBar])
-        lower.orientation = .vertical
-        lower.alignment = .width
-        lower.spacing = 0
-        lower.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 2, right: 0)
-        let lowerBackground = ColorView { Palette.toolbar }
-
-        let separator = ColorView { Palette.divider }
-
-        findBar.isHidden = true
         findBar.webView = { [weak self] in self?.activeTab?.webView }
         findBar.onClose = { [weak self] in
-            self?.findBar.isHidden = true
-            if let webView = self?.activeTab?.webView { self?.window?.makeFirstResponder(webView) }
+            guard let self else { return }
+            self.chrome.showFind = false
+            self.root.needsLayout = true
+            if let webView = self.activeTab?.webView { self.window?.makeFirstResponder(webView) }
         }
-        let body = NSStackView(views: [findBar, content])
-        body.orientation = .vertical
-        body.alignment = .width
-        body.spacing = 0
-
-        let views: [NSView] = [tabRow, lowerBackground, lower, separator, progress, body]
-        views.forEach { $0.translatesAutoresizingMaskIntoConstraints = false; root.addSubview($0) }
-        NSLayoutConstraint.activate([
-            tabRow.topAnchor.constraint(equalTo: root.topAnchor),
-            tabRow.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            tabRow.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-
-            lower.topAnchor.constraint(equalTo: tabRow.bottomAnchor),
-            lower.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            lower.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            lowerBackground.topAnchor.constraint(equalTo: lower.topAnchor),
-            lowerBackground.bottomAnchor.constraint(equalTo: lower.bottomAnchor),
-            lowerBackground.leadingAnchor.constraint(equalTo: lower.leadingAnchor),
-            lowerBackground.trailingAnchor.constraint(equalTo: lower.trailingAnchor),
-
-            separator.topAnchor.constraint(equalTo: lower.bottomAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1),
-            separator.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-
-            progress.bottomAnchor.constraint(equalTo: separator.bottomAnchor),
-            progress.heightAnchor.constraint(equalToConstant: 2),
-            progress.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            progress.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-
-            body.topAnchor.constraint(equalTo: separator.bottomAnchor),
-            body.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            body.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            body.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-        ])
-
         newTabView.onSearch = { [weak self] in self?.focusAddress(nil) }
         suggestions.onPick = { [weak self] item in self?.go(to: item.url) }
     }
 
-    private func rebuildTabStrip() {
+    private func rebuildTabStrip(animated: Bool = false) {
         let s = settings
-        var seen = Set<ObjectIdentifier>()
-        for (i, tab) in tabs.enumerated() {
+        let views: [TabView] = tabs.map { tab in
             let key = ObjectIdentifier(tab)
-            seen.insert(key)
-            let view = tabViews[key] ?? {
-                let v = TabView(browser: self, tab: tab)
-                tabViews[key] = v
-                return v
-            }()
-            let nextSelected = i + 1 < tabs.count && tabs[i + 1] === activeTab
+            let view = tabViews[key] ?? TabView(browser: self, tab: tab)
+            tabViews[key] = view
+            view.joinsBelow = s.layout != .tabsBelow
             view.configure(title: tab.title, icon: s.showFavicons ? tab.favicon : nil, selected: tab === activeTab,
-                           nextSelected: nextSelected, loaded: tab.isLoaded || tab === activeTab,
-                           loading: tab.webView?.isLoading ?? false, accent: s.accentColor)
-            if i >= tabStrip.arrangedSubviews.count || tabStrip.arrangedSubviews[i] !== view {
-                tabStrip.insertArrangedSubview(view, at: i)
-            }
+                           loaded: tab.isLoaded || tab === activeTab, loading: tab.webView?.isLoading ?? false, settings: s)
+            return view
         }
-        for (key, view) in tabViews where !seen.contains(key) {
-            view.removeFromSuperview()
-            tabViews[key] = nil
-        }
-        tabStripWidth.constant = CGFloat(tabs.count) * 240
+        let alive = Set(tabs.map(ObjectIdentifier.init))
+        for key in tabViews.keys where !alive.contains(key) { tabViews[key] = nil }
+        chrome.tabStrip.setTabs(views, animated: animated)
         window?.title = activeTab?.title ?? "Pebble"
     }
 
     private func updateToolbar() {
         let webView = activeTab?.webView
-        backButton.isEnabled = webView?.canGoBack ?? false
-        forwardButton.isEnabled = webView?.canGoForward ?? false
+        let canBack = webView?.canGoBack ?? false, canForward = webView?.canGoForward ?? false
+        backButton.isEnabled = canBack
+        forwardButton.isEnabled = canForward
+        let hideNav = settings.hideDisabledNav
+        if backButton.isHidden != (hideNav && !canBack) || forwardButton.isHidden != (hideNav && !canForward) {
+            backButton.isHidden = hideNav && !canBack
+            forwardButton.isHidden = hideNav && !canForward
+            chrome.needsLayout = true
+        }
         reloadButton.setSymbol((webView?.isLoading ?? false) ? "xmark" : "arrow.clockwise")
         reloadButton.isEnabled = webView != nil
         let url = activeTab?.currentURL
         addressBar.url = url
+        let starWasHidden = addressBar.star.isHidden
         addressBar.star.isHidden = url == nil
+        if starWasHidden != addressBar.star.isHidden { addressBar.needsLayout = true }
         let starred = Bookmarks.shared.contains(url)
-        addressBar.star.setSymbol(starred ? "star.fill" : "star", tint: starred ? settings.accentColor : nil)
+        addressBar.star.setSymbol(starred ? "star.fill" : "star", tint: starred ? Look.accent : Look.fgSecondary)
         addressBar.star.toolTip = starred ? "Remove Bookmark" : "Bookmark This Page (⌘D)"
         refreshExtensionButtons()
     }
 
-    /// Back/forward history, shown on right-click or long-press of the arrows.
+    // MARK: Auto-hide
+
+    private func trackAutoHide() {
+        guard settings.layout == .autoHide, let window else { return }
+        let y = window.mouseLocationOutsideOfEventStream.y
+        let fromTop = root.bounds.height - y
+        if !root.revealed {
+            if fromTop >= 0 && fromTop < 10 { setRevealed(true) }
+        } else if fromTop > chrome.totalHeight + 36 && !addressBar.focused && !suggestions.isVisible {
+            if hideWork == nil {
+                let work = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated { self?.setRevealed(false); self?.hideWork = nil }
+                }
+                hideWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+            }
+        } else {
+            hideWork?.cancel()
+            hideWork = nil
+        }
+    }
+
+    private func setRevealed(_ on: Bool) {
+        guard root.revealed != on else { return }
+        root.revealed = on
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.allowsImplicitAnimation = true
+            root.layoutSubtreeIfNeeded()
+        }
+    }
+
     private func historyMenu(back: Bool) -> NSMenu? {
         guard let webView = activeTab?.webView else { return nil }
         let items = back ? Array(webView.backForwardList.backList.reversed()) : webView.backForwardList.forwardList
@@ -543,14 +479,15 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     /// Shows pinned extensions in the toolbar. All extensions are in the puzzle-piece menu.
     func setExtensionButtons() {
         let hidden = Set(settings.hiddenExtensions)
-        pinnedBar.arrangedSubviews.forEach { $0.removeFromSuperview() }
         extensionButtons.removeAll()
+        var pinned: [NSView] = []
         for context in extensions.contexts where !hidden.contains(context.uniqueIdentifier) {
             let button = ExtensionButton(context: context, target: self, action: #selector(extensionClicked(_:)))
             button.menuProvider = { [weak self] in self?.extensionMenu(for: context) }
-            pinnedBar.addArrangedSubview(button)
+            pinned.append(button)
             extensionButtons[context.uniqueIdentifier] = button
         }
+        chrome.pinned = pinned
         refreshExtensionButtons()
     }
 
@@ -642,11 +579,12 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     }
     @objc func findInPage(_ sender: Any?) {
         guard activeTab?.webView != nil else { return }
-        findBar.isHidden = false
+        chrome.showFind = true
+        root.layoutSubtreeIfNeeded()
         findBar.focus()
     }
-    @objc func findNext(_ sender: Any?) { findBar.isHidden ? findInPage(nil) : findBar.findNext() }
-    @objc func findPrevious(_ sender: Any?) { findBar.isHidden ? findInPage(nil) : findBar.findPrevious() }
+    @objc func findNext(_ sender: Any?) { !chrome.showFind ? findInPage(nil) : findBar.findNext() }
+    @objc func findPrevious(_ sender: Any?) { !chrome.showFind ? findInPage(nil) : findBar.findPrevious() }
     @objc func bookmarkPage(_ sender: Any?) {
         guard let tab = activeTab, let url = tab.currentURL else { return }
         Bookmarks.shared.toggle(url: url, title: tab.title)
@@ -661,6 +599,16 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     }
     @objc func openPebbleFolder(_ sender: Any?) { NSWorkspace.shared.open(Settings.dir) }
     @objc func reloadCustomizationsAction(_ sender: Any?) { reloadCustomizations() }
+
+    @objc private func showLook(_ sender: NSButton) {
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = QuickLookController { [weak self] in
+            popover.performClose(nil)
+            self?.showSettings(nil)
+        }
+        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
+    }
 
     @objc private func showMenu(_ sender: NSButton) {
         let menu = NSMenu()

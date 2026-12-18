@@ -24,14 +24,24 @@ Grey tab titles are unloaded tabs.
 
 ## Customizing
 
-Open Settings with Cmd-, (or the ⋯ button). Changes apply at once:
+Open Settings with Cmd-, (or ☰ → Settings). The palette button in the toolbar is a quick
+popover for mode, theme and accent. Changes apply at once. The look options match the
+Pebble Firefox add-on:
 
-- **Appearance:** theme, accent colour, tab size, see-through toolbar, site icons, bookmarks bar, home button, default zoom
-- **General:** home page, search engine (Google, DuckDuckGo, Bing, Brave, or a custom URL), search suggestions, reopen tabs on start
+- **Appearance:** Light, Dark or Auto; accent colour (or the theme's own); themes Pebble,
+  Graphite, Sand, Sage, Ocean, Rose, Lavender, Midnight, or Custom with your own light and dark colours
+- **Tabs:** Pill, Underline, Connected or Segmented; close buttons only on hover, centred titles,
+  stretch tabs to fill the bar, site icons
+- **Toolbar:** Standard, Tabs below, One row or Auto-hide layout; centred address, hide back and
+  forward when there's nowhere to go, home button, bookmarks bar
+- **Window:** corners (Square to Large), spacing (Compact, Normal, Roomy), page as a rounded card
+  or edge to edge, window buttons (macOS, GNOME or system) on the left or right
+- **General:** home page, search engine (Google, DuckDuckGo, Bing, Brave, or a custom URL), search suggestions, reopen tabs on start, default zoom
 - **Bookmarks:** rename, reorder, delete
 - **Performance:** when background tabs unload, how many stay loaded, autoplay
 - **Privacy:** clear history, clear cookies and website data
-- **Advanced:** installed extensions, custom CSS for every page
+- **Extensions:** installed extensions, custom CSS for every page
+- **Backup:** export settings to a file, import them, or reset to the defaults
 
 Files in `~/Library/Application Support/PebbleBrowser/`:
 

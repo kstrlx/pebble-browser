@@ -1,0 +1,235 @@
+import AppKit
+import WebKit
+
+/// Everything above the page: window buttons, tabs, toolbar, bookmarks bar and find bar.
+/// Laid out by hand from the Layout, Spacing and Tab style settings, so nothing overlaps.
+@MainActor
+final class ChromeView: NSView {
+    let windowButtons = WindowButtons()
+    let tabStrip = TabStripView()
+    let address = AddressBar()
+    let bookmarks = BookmarksBar()
+    let findBar = FindBar()
+    /// Back, forward, reload, home.
+    var navButtons: [NSButton] = [] { didSet { oldValue.forEach { $0.removeFromSuperview() }; navButtons.forEach(addSubview) } }
+    /// Pinned extension buttons.
+    var pinned: [NSView] = [] { didSet { oldValue.forEach { $0.removeFromSuperview() }; pinned.forEach(addSubview); needsLayout = true } }
+    /// Puzzle piece, Pebble look button, ☰.
+    var endButtons: [NSButton] = [] { didSet { oldValue.forEach { $0.removeFromSuperview() }; endButtons.forEach(addSubview) } }
+
+    private let toolbarFill = ColorView { Look.raised }
+    private let tabFill = ColorView { Look.raised }
+    private let separator = ColorView { Look.divider }
+    private var layoutMode: Settings.Layout = .standard
+    private var style: Settings.TabStyle = .pill
+    private var buttonsStyle: Settings.WindowButtons = .macOS
+    private var buttonsOnRight = false
+    private var bookmarksVisible = true
+    private var flush = false
+    var showFind = false { didSet { findBar.isHidden = !showFind; needsLayout = true; superview?.needsLayout = true } }
+    var fullScreen = false { didSet { needsLayout = true } }
+    private(set) var totalHeight: CGFloat = 90
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        [toolbarFill, tabFill, separator, windowButtons, tabStrip, address, bookmarks, findBar].forEach(addSubview)
+        findBar.isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { true }
+
+    func configure(_ s: Settings, bookmarksVisible: Bool) {
+        layoutMode = s.layout
+        style = s.tabStyle
+        buttonsStyle = s.windowButtons
+        buttonsOnRight = s.windowButtonsOnRight
+        windowButtons.style = s.windowButtons
+        windowButtons.isHidden = s.windowButtons == .system
+        tabStrip.style = s.tabStyle
+        tabStrip.fill = s.fillTabs
+        tabStrip.joinsBelow = s.layout != .tabsBelow
+        self.bookmarksVisible = bookmarksVisible
+        bookmarks.isHidden = !bookmarksVisible
+        flush = s.flushPage
+        needsLayout = true
+        superview?.needsLayout = true
+    }
+
+    /// Height the chrome needs at the current settings.
+    func measure() -> CGFloat {
+        let m = Look.metrics
+        var h: CGFloat
+        switch layoutMode {
+        case .oneRow: h = max(m.tabRow, m.toolbarRow)
+        default: h = m.tabRow + m.toolbarRow
+        }
+        if bookmarksVisible { h += m.bookmarksRow }
+        if showFind { h += 40 }
+        if !flush { h += 0 }
+        return h
+    }
+
+    override func layout() {
+        let m = Look.metrics
+        let w = bounds.width
+        totalHeight = measure()
+
+        // Space kept clear for the window buttons.
+        let showOwn = buttonsStyle != .system && !fullScreen
+        let ownWidth = windowButtons.width + 2 * m.pad + 6
+        var left = m.pad, right = m.pad
+        if buttonsStyle == .system && !fullScreen { left = 80 }
+        if showOwn { if buttonsOnRight { right = ownWidth } else { left = ownWidth } }
+        windowButtons.isHidden = !showOwn
+
+        var y: CGFloat = 0
+        tabFill.isHidden = true
+        toolbarFill.isHidden = style != .connected || layoutMode == .oneRow
+
+        func placeWindowButtons(rowY: CGFloat, rowH: CGFloat) {
+            let bw = windowButtons.width
+            let x = buttonsOnRight ? w - m.pad - 6 - bw : m.pad + 6
+            windowButtons.frame = NSRect(x: x, y: rowY, width: bw, height: rowH)
+        }
+
+        switch layoutMode {
+        case .standard, .autoHide:
+            placeWindowButtons(rowY: 0, rowH: m.tabRow)
+            tabStrip.frame = NSRect(x: left, y: 0, width: max(0, w - left - right), height: m.tabRow)
+            y = m.tabRow
+            toolbarFill.frame = NSRect(x: 0, y: y, width: w, height: m.toolbarRow)
+            layoutToolbar(NSRect(x: m.pad, y: y, width: w - 2 * m.pad, height: m.toolbarRow))
+            y += m.toolbarRow
+        case .tabsBelow:
+            placeWindowButtons(rowY: 0, rowH: m.toolbarRow)
+            layoutToolbar(NSRect(x: left, y: 0, width: max(0, w - left - right), height: m.toolbarRow))
+            toolbarFill.frame = NSRect(x: 0, y: 0, width: w, height: m.toolbarRow)
+            y = m.toolbarRow
+            tabStrip.frame = NSRect(x: m.pad, y: y, width: w - 2 * m.pad, height: m.tabRow)
+            y += m.tabRow
+        case .oneRow:
+            let h = max(m.tabRow, m.toolbarRow)
+            placeWindowButtons(rowY: 0, rowH: h)
+            let rect = NSRect(x: left, y: 0, width: max(0, w - left - right), height: h)
+            layoutToolbar(rect, addressWidth: min(max(rect.width * 0.3, 220), 440), tabsAfterAddress: true)
+            y = h
+        }
+
+        bookmarks.frame = NSRect(x: m.pad, y: y, width: w - 2 * m.pad, height: m.bookmarksRow)
+        if bookmarksVisible { y += m.bookmarksRow }
+        findBar.frame = NSRect(x: m.pad, y: y, width: w - 2 * m.pad, height: 40)
+        if showFind { y += 40 }
+        separator.isHidden = !flush
+        separator.frame = NSRect(x: 0, y: totalHeight - 1, width: w, height: 1)
+    }
+
+    /// Lays out nav buttons, the address bar and end buttons in one row.
+    /// In One row layout the tabs sit between the address bar and the end buttons.
+    private func layoutToolbar(_ rect: NSRect, addressWidth: CGFloat? = nil, tabsAfterAddress: Bool = false) {
+        let m = Look.metrics
+        let b = m.button
+        let by = rect.minY + (rect.height - b) / 2
+        var x = rect.minX
+        for button in navButtons where !button.isHidden {
+            button.frame = NSRect(x: x, y: by, width: b, height: b)
+            x += b + m.gap
+        }
+        x += m.gap
+        var end = rect.maxX
+        for button in endButtons.reversed() where !button.isHidden {
+            end -= b
+            button.frame = NSRect(x: end, y: by, width: b, height: b)
+            end -= m.gap
+        }
+        for view in pinned.reversed() {
+            end -= b
+            view.frame = NSRect(x: end, y: by, width: b, height: b)
+            end -= m.gap
+        }
+        end -= m.gap
+        let fieldY = rect.minY + (rect.height - m.field) / 2
+        if tabsAfterAddress {
+            let aw = min(addressWidth ?? 300, max(0, end - x))
+            address.frame = NSRect(x: x, y: fieldY, width: aw, height: m.field)
+            let tx = x + aw + m.pad
+            tabStrip.frame = NSRect(x: tx, y: rect.minY, width: max(0, end - tx), height: rect.height)
+        } else {
+            address.frame = NSRect(x: x, y: fieldY, width: max(0, end - x), height: m.field)
+        }
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    /// Empty chrome drags the window; double-click zooms, like a title bar.
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 { window?.performZoom(nil); return }
+        window?.performDrag(with: event)
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { layer?.backgroundColor = Look.bg.cgColor }
+}
+
+/// The window's content: chrome above a page card. With Auto-hide the chrome slides
+/// in over the page when the mouse reaches the top of the window.
+@MainActor
+final class RootView: NSView {
+    let chrome = ChromeView()
+    let card = CardView()
+    var autoHide = false { didSet { needsLayout = true } }
+    var revealed = false { didSet { needsLayout = true } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        addSubview(card)
+        addSubview(chrome)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        let m = Look.metrics
+        let h = chrome.measure()
+        let w = bounds.width
+        let flush = card.flush
+        if autoHide {
+            chrome.frame = NSRect(x: 0, y: revealed ? 0 : -h - 8, width: w, height: h)
+            chrome.layer?.shadowOpacity = revealed ? 0.18 : 0
+            chrome.layer?.shadowRadius = 8
+            chrome.layer?.shadowOffset = NSSize(width: 0, height: -2)
+            let top: CGFloat = flush ? 0 : m.pad
+            card.frame = flush ? NSRect(x: 0, y: 0, width: w, height: bounds.height)
+                : NSRect(x: m.pad, y: top, width: w - 2 * m.pad, height: bounds.height - top - m.pad)
+        } else {
+            chrome.frame = NSRect(x: 0, y: 0, width: w, height: h)
+            chrome.layer?.shadowOpacity = 0
+            card.frame = flush ? NSRect(x: 0, y: h, width: w, height: bounds.height - h)
+                : NSRect(x: m.pad, y: h, width: w - 2 * m.pad, height: bounds.height - h - m.pad)
+        }
+    }
+
+    /// Redraws every view so colour and size changes show at once.
+    func restyleAll() {
+        func walk(_ view: NSView) {
+            view.needsDisplay = true
+            view.needsLayout = true
+            // WKWebViews draw themselves; don't walk into them.
+            view.subviews.filter { !($0 is WKWebView) }.forEach(walk)
+        }
+        walk(self)
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { layer?.backgroundColor = Look.bg.cgColor }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 { window?.performZoom(nil); return }
+        window?.performDrag(with: event)
+    }
+}

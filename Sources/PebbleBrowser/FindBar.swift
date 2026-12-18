@@ -35,7 +35,6 @@ final class FindBar: NSView, NSSearchFieldDelegate {
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            heightAnchor.constraint(equalToConstant: 34),
         ])
     }
 
@@ -77,12 +76,12 @@ final class FindBar: NSView, NSSearchFieldDelegate {
     }
 
     private func button(_ symbol: String, _ label: String, _ action: Selector) -> NSButton {
-        let b = ToolbarButton(symbol: symbol, label: label, side: 26)
+        let b = ToolbarButton(symbol: symbol, label: label)
         b.target = self
         b.action = action
         return b
     }
 
     override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() { layer?.backgroundColor = Palette.toolbar.cgColor }
+    override func updateLayer() { layer?.backgroundColor = NSColor.clear.cgColor }
 }
