@@ -249,8 +249,8 @@ final class TabStripView: NSView {
             track.frame = NSRect(x: 0, y: (h - trackHeight) / 2, width: end + 3, height: trackHeight)
             track.layer?.cornerRadius = m.radius(for: trackHeight)
         }
-        newTabButton.frame = NSRect(x: min(end + 6 + (style == .segmented ? 3 : 0), bounds.width - button),
-                                    y: (h - button) / 2, width: button, height: button)
+        // Pinned to the right end so it never moves as tabs open and close.
+        newTabButton.frame = NSRect(x: bounds.width - button, y: (h - button) / 2, width: button, height: button)
     }
 }
 
@@ -690,62 +690,6 @@ private final class BookmarkButton: HoverButton {
     }
 }
 
-// MARK: - Extensions
-
-/// A pinned extension's toolbar button: its icon at the shared 16pt size, plus its badge.
-@MainActor
-final class ExtensionButton: HoverButton {
-    let context: WKWebExtensionContext
-    private let badge = makeLabel(size: 8, weight: .bold)
-
-    init(context: WKWebExtensionContext, target: AnyObject, action: Selector) {
-        self.context = context
-        super.init(frame: .zero)
-        self.target = target
-        self.action = action
-        imagePosition = .imageOnly
-        imageScaling = .scaleNone
-        toolTip = context.webExtension.displayName
-        badge.textColor = .white
-        badge.drawsBackground = true
-        badge.backgroundColor = .systemGray
-        badge.alignment = .center
-        badge.wantsLayer = true
-        badge.layer?.cornerRadius = 4
-        badge.layer?.masksToBounds = true
-        badge.isHidden = true
-        addSubview(badge)
-    }
-
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    override var intrinsicContentSize: NSSize { NSSize(width: Look.metrics.button, height: Look.metrics.button) }
-
-    override func layout() {
-        super.layout()
-        let w = min(max(badge.intrinsicContentSize.width + 4, 12), bounds.width)
-        badge.frame = NSRect(x: bounds.width - w, y: 1, width: w, height: 11)
-    }
-
-    static func icon(for context: WKWebExtensionContext, tab: Tab?) -> NSImage {
-        let size = NSSize(width: 32, height: 32)   // ask for 2x, then fit to 16pt
-        let source = context.action(for: tab)?.icon(for: size)
-            ?? context.webExtension.actionIcon(for: size) ?? context.webExtension.icon(for: size)
-        return Icons.fit(source) ?? Icons.symbol("puzzlepiece.extension")
-    }
-
-    func refresh(for tab: Tab?) {
-        let action = context.action(for: tab)
-        image = Self.icon(for: context, tab: tab)
-        let text = action?.badgeText ?? ""
-        badge.stringValue = text
-        badge.isHidden = text.isEmpty
-        if let label = action?.label, !label.isEmpty { toolTip = label }
-        alphaValue = (action?.isEnabled ?? true) ? 1 : 0.5
-        needsLayout = true
-    }
-}
-
 // MARK: - Page card
 
 /// Holds the page. With "Page fills the window" off it's a rounded card inset from the edges, like Pebble.
@@ -806,19 +750,24 @@ final class ProgressLine: NSView {
 
 // MARK: - New tab page
 
-/// The new-tab page: a search box and shortcuts to your most visited sites.
+/// The new-tab page: a search box and shortcuts (yours plus your most visited sites).
 /// Native, so an empty tab costs no page process.
 @MainActor
 final class NewTabView: NSView {
-    var onSearch: (() -> Void)?
+    /// Called with what was typed when Enter is pressed in the search box.
+    var onSubmit: ((String) -> Void)?
     private var open: ((URL) -> Void)?
     private let search = SearchPill()
     private var tiles: [ShortcutTile] = []
+    private let addTile = ShortcutTile(title: "Add shortcut", url: nil)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        search.onClick = { [weak self] in self?.onSearch?() }
+        search.onSubmit = { [weak self] text in self?.onSubmit?(text) }
+        search.onFocusChange = { [weak self] _ in self?.animateLayout() }
+        addTile.onClick = { [weak self] in self?.addShortcut() }
         addSubview(search)
+        addSubview(addTile)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -827,92 +776,208 @@ final class NewTabView: NSView {
 
     func reload(open: @escaping (URL) -> Void) {
         self.open = open
-        search.text = "Search \(SettingsStore.shared.settings.searchEngineName) or type a URL"
+        search.placeholder = "Search \(SettingsStore.shared.settings.searchEngineName) or type a URL"
+        rebuildTiles()
+    }
+
+    private func rebuildTiles() {
         tiles.forEach { $0.removeFromSuperview() }
-        tiles = History.shared.topSites(limit: 8).compactMap { site in
-            guard let url = URL(string: site.url) else { return nil }
-            var host = url.host() ?? site.url
-            if host.hasPrefix("www.") { host.removeFirst(4) }
-            let tile = ShortcutTile(title: site.title.isEmpty ? host : site.title, url: url)
-            tile.onClick = { [weak self] in self?.open?(url) }
+        tiles = Shortcuts.shared.list().map { shortcut in
+            let tile = ShortcutTile(title: shortcut.title, url: shortcut.url)
+            tile.onClick = { [weak self] in self?.open?(shortcut.url) }
+            tile.onRemove = { [weak self] in Shortcuts.shared.remove(shortcut.url); self?.rebuildTiles() }
+            tile.onAdd = { [weak self] in self?.addShortcut() }
             addSubview(tile)
             return tile
         }
+        addTile.isHidden = tiles.count >= Shortcuts.limit
         needsLayout = true
-        needsDisplay = true
+    }
+
+    /// Asks for a name and address, then adds the shortcut.
+    private func addShortcut() {
+        let alert = NSAlert()
+        alert.messageText = "Add shortcut"
+        alert.addButton(withTitle: "Add")
+        alert.addButton(withTitle: "Cancel")
+        let name = NSTextField(string: "")
+        name.placeholderString = "Name"
+        let address = NSTextField(string: "")
+        address.placeholderString = "URL, e.g. youtube.com"
+        let stack = NSStackView(views: [name, address])
+        stack.orientation = .vertical
+        stack.spacing = 8
+        stack.frame = NSRect(x: 0, y: 0, width: 280, height: 56)
+        name.frame.size.width = 280
+        address.frame.size.width = 280
+        alert.accessoryView = stack
+        alert.window.initialFirstResponder = name
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .alertFirstButtonReturn,
+                  let url = SettingsStore.shared.settings.resolve(address.stringValue),
+                  !address.stringValue.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+            let title = name.stringValue.trimmingCharacters(in: .whitespaces)
+            Shortcuts.shared.add(title: title.isEmpty ? (url.host() ?? url.absoluteString) : title, url: url)
+            self?.rebuildTiles()
+        }
+        if let window { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
+    }
+
+    private func animateLayout() {
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.allowsImplicitAnimation = true
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+        }
     }
 
     override func layout() {
         let w = bounds.width
-        let searchWidth = min(580, w - 48)
-        let top = max(48, bounds.height * 0.22)
-        search.frame = NSRect(x: (w - searchWidth) / 2, y: top, width: searchWidth, height: 48)
+        let rest = max(48, bounds.height * 0.22)
+        // Focused, the box lifts and widens a little; it settles back when you click away.
+        let focused = search.isEditing
+        let searchWidth = min(focused ? 620 : 580, w - 48)
+        search.frame = NSRect(x: (w - searchWidth) / 2, y: focused ? rest - 16 : rest, width: searchWidth, height: 48)
         let tileW: CGFloat = 104, tileH: CGFloat = 100, gap: CGFloat = 12
-        let perRow = max(1, min(4, Int((w - 48 + gap) / (tileW + gap))))
-        for (i, tile) in tiles.enumerated() {
+        let all = tiles + (addTile.isHidden ? [] : [addTile])
+        let perRow = max(1, min(5, Int((w - 48 + gap) / (tileW + gap))))
+        for (i, tile) in all.enumerated() {
             let row = i / perRow, col = i % perRow
-            let inRow = min(perRow, tiles.count - row * perRow)
+            let inRow = min(perRow, all.count - row * perRow)
             let rowWidth = CGFloat(inRow) * tileW + CGFloat(inRow - 1) * gap
             tile.frame = NSRect(x: (w - rowWidth) / 2 + CGFloat(col) * (tileW + gap),
-                                y: search.frame.maxY + 40 + CGFloat(row) * (tileH + gap), width: tileW, height: tileH)
+                                y: rest + 48 + 40 + CGFloat(row) * (tileH + gap), width: tileW, height: tileH)
         }
     }
+
+    /// Clicking the page outside the box ends editing. The typed text stays.
+    override func mouseDown(with event: NSEvent) {
+        if search.isEditing { window?.makeFirstResponder(self) }
+    }
+    override var acceptsFirstResponder: Bool { true }
 }
 
+/// The New Tab search box. A real text field: type and press Enter to search or go.
 @MainActor
-private final class SearchPill: NSView {
-    var onClick: (() -> Void)?
-    var text = "" { didSet { label.stringValue = text } }
+private final class SearchPill: NSView, NSTextFieldDelegate {
+    var onSubmit: ((String) -> Void)?
+    var onFocusChange: ((Bool) -> Void)?
+    var placeholder = "" {
+        didSet {
+            field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+                .foregroundColor: Look.fgSecondary, .font: NSFont.systemFont(ofSize: 15)])
+        }
+    }
+    private(set) var isEditing = false
     private let icon = NSImageView()
-    private let label = makeLabel(size: 15)
+    private let field = AddressField()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         icon.image = Icons.symbol("magnifyingglass", pointSize: 15)
         icon.imageScaling = .scaleNone
-        [icon, label].forEach(addSubview)
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 15)
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byTruncatingTail
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.delegate = self
+        field.onFocus = { [weak self] in self?.setEditing(true) }
+        [icon, field].forEach(addSubview)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override var isFlipped: Bool { true }
+
+    private func setEditing(_ on: Bool) {
+        guard on != isEditing else { return }
+        isEditing = on
+        needsDisplay = true
+        onFocusChange?(on)
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) { setEditing(false) }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { onSubmit?(text) }
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            window?.makeFirstResponder(superview)
+            return true
+        default: return false
+        }
+    }
+
     override func layout() {
         let h = bounds.height
         icon.frame = NSRect(x: 18, y: (h - 20) / 2, width: 20, height: 20)
-        let lh = ceil(label.intrinsicContentSize.height)
-        label.frame = NSRect(x: 48, y: floor((h - lh) / 2), width: bounds.width - 64, height: lh)
+        let fh = ceil(field.intrinsicContentSize.height)
+        field.frame = NSRect(x: 48, y: floor((h - fh) / 2), width: bounds.width - 64, height: fh)
     }
+
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         layer?.cornerRadius = Look.metrics.radius(for: bounds.height)
-        layer?.backgroundColor = Look.field.cgColor
+        layer?.backgroundColor = (isEditing ? Look.raised : Look.field).cgColor
+        layer?.borderWidth = isEditing ? 1.5 : 0
+        layer?.borderColor = Look.accent.cgColor
+        layer?.shadowOpacity = isEditing ? 0.15 : 0
+        layer?.shadowRadius = 10
+        layer?.shadowOffset = NSSize(width: 0, height: -3)
         icon.contentTintColor = Look.fgSecondary
-        label.textColor = Look.fgSecondary
+        field.textColor = Look.fg
     }
-    override func mouseDown(with event: NSEvent) { onClick?() }
+
+    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(field) }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
 }
 
+/// A shortcut on the New Tab page. Hover shows a ⋯ button with Add and Remove.
+/// With no URL it's the "Add shortcut" tile.
 @MainActor
 private final class ShortcutTile: HoverButton {
     var onClick: (() -> Void)?
+    var onAdd: (() -> Void)?
+    var onRemove: (() -> Void)?
     private let circle = ColorView { Look.field }
     private let icon = NSImageView()
     private let label = makeLabel(size: 12)
+    private let more = HoverButton()
+    private var inside = false
 
-    init(title: String, url: URL) {
+    init(title: String, url: URL?) {
         super.init(frame: .zero)
-        toolTip = url.absoluteString
+        toolTip = url?.absoluteString
         target = self
         action = #selector(clicked)
-        icon.image = Icons.fit(Favicons.cached(for: url), side: 24) ?? Icons.symbol("globe", pointSize: 18)
+        if let url {
+            icon.image = Icons.fit(Favicons.cached(for: url), side: 24) ?? Icons.symbol("globe", pointSize: 18)
+        } else {
+            icon.image = Icons.symbol("plus", pointSize: 18)
+        }
         icon.imageScaling = .scaleNone
         icon.contentTintColor = Look.fgSecondary
         label.stringValue = title
         label.alignment = .center
         label.textColor = Look.fg
-        [circle, icon, label].forEach(addSubview)
+        more.image = Icons.symbol("ellipsis", pointSize: 12, weight: .semibold)
+        more.imageScaling = .scaleNone
+        more.cornerRadius = 11
+        more.toolTip = "More"
+        more.target = self
+        more.action = #selector(showMore)
+        more.isHidden = true
+        [circle, icon, label, more].forEach(addSubview)
+        if url == nil { more.removeFromSuperview() }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -925,6 +990,26 @@ private final class ShortcutTile: HoverButton {
         icon.frame = NSRect(x: (w - 24) / 2, y: 26, width: 24, height: 24)
         let lh = ceil(label.intrinsicContentSize.height)
         label.frame = NSRect(x: 6, y: 74, width: w - 12, height: lh)
+        more.frame = NSRect(x: w - 26, y: 4, width: 22, height: 22)
     }
+
+    override func mouseEntered(with event: NSEvent) { super.mouseEntered(with: event); more.isHidden = false }
+    override func mouseExited(with event: NSEvent) { super.mouseExited(with: event); more.isHidden = true }
+
     @objc private func clicked() { onClick?() }
+
+    @objc private func showMore() {
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem(title: "Add Shortcut…", image: Icons.symbol("plus")) { [weak self] in self?.onAdd?() })
+        menu.addItem(ClosureMenuItem(title: "Remove", image: Icons.symbol("trash")) { [weak self] in self?.onRemove?() })
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: more.bounds.height + 2), in: more)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard more.superview != nil else { return nil }
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem(title: "Add Shortcut…") { [weak self] in self?.onAdd?() })
+        menu.addItem(ClosureMenuItem(title: "Remove") { [weak self] in self?.onRemove?() })
+        return menu
+    }
 }

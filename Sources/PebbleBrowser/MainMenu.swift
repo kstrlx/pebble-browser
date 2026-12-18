@@ -147,7 +147,7 @@ private final class BookmarksMenuFiller: NSObject, NSMenuDelegate {
         menu.removeAllItems()
         menu.addItem(MainMenu.item("Bookmark This Page", #selector(Browser.bookmarkPage(_:)), "d"))
         menu.addItem(MainMenu.item("Show or Hide Bookmarks Bar", #selector(Browser.toggleBookmarksBar(_:)), "b", [.command, .shift]))
-        menu.addItem(MainMenu.item("Edit Bookmarks…", #selector(Browser.showSettings(_:))))
+        menu.addItem(MainMenu.item("Edit Bookmarks…", #selector(Browser.showBookmarksSettings(_:))))
         menu.addItem(.separator())
         for bookmark in Bookmarks.shared.items {
             guard let url = URL(string: bookmark.url) else { continue }

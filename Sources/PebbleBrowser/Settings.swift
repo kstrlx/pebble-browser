@@ -49,8 +49,7 @@ struct Settings: Codable, Equatable {
     var hideDisabledNav = false
     var showHomeButton = false
     var showBookmarksBar = true
-    /// Extensions not pinned to the toolbar (still in the puzzle-piece menu).
-    var hiddenExtensions: [String] = []
+    var bookmarksOnNewTab = true
 
     // Window
     var corners: Corners = .medium
@@ -174,7 +173,7 @@ struct Settings: Codable, Equatable {
     static let dir: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("PebbleBrowser", isDirectory: true)
-        for sub in ["", "Extensions", "UserScripts", "Favicons"] {
+        for sub in ["", "UserScripts", "Favicons"] {
             try? FileManager.default.createDirectory(at: dir.appendingPathComponent(sub), withIntermediateDirectories: true)
         }
         return dir

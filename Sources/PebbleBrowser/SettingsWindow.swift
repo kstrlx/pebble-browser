@@ -9,16 +9,18 @@ import WebKit
 final class SettingsWindow: NSWindowController {
     static var shared: SettingsWindow?
 
-    static func show(extensions: [String]) {
-        let controller = shared ?? SettingsWindow(extensions: extensions)
+    /// Opens Settings on `page`. The window is reused, so an open window jumps to that page.
+    static func show(_ page: SettingsPage = .general) {
+        SettingsRouter.shared.page = page
+        let controller = shared ?? SettingsWindow()
         shared = controller
         if controller.window?.isVisible == false { controller.window?.center() }
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
     }
 
-    private init(extensions: [String]) {
-        let host = NSHostingController(rootView: SettingsRoot(extensions: extensions))
+    private init() {
+        let host = NSHostingController(rootView: SettingsRoot())
         let window = NSWindow(contentViewController: host)
         window.title = "Pebble Settings"
         window.titleVisibility = .hidden
@@ -36,10 +38,17 @@ final class SettingsWindow: NSWindowController {
 
 // MARK: - Sections
 
-private enum Section: String, CaseIterable, Identifiable {
-    case appearance = "Appearance", tabs = "Tabs", toolbar = "Toolbar", window = "Window"
+/// Which Settings page is showing. Buttons around the browser set it to open a matching page.
+@MainActor
+final class SettingsRouter: ObservableObject {
+    static let shared = SettingsRouter()
+    @Published var page: SettingsPage = .general
+}
+
+enum SettingsPage: String, CaseIterable, Identifiable {
     case general = "General", bookmarks = "Bookmarks", performance = "Performance", privacy = "Privacy"
-    case extensions = "Extensions", backup = "Backup"
+    case appearance = "Appearance", tabs = "Tabs", toolbar = "Toolbar", window = "Window"
+    case advanced = "Advanced", backup = "Backup"
     var id: String { rawValue }
 
     var symbol: String {
@@ -52,7 +61,7 @@ private enum Section: String, CaseIterable, Identifiable {
         case .bookmarks: "bookmark.fill"
         case .performance: "gauge.with.dots.needle.67percent"
         case .privacy: "hand.raised.fill"
-        case .extensions: "puzzlepiece.extension.fill"
+        case .advanced: "wrench.and.screwdriver.fill"
         case .backup: "arrow.down.doc.fill"
         }
     }
@@ -67,19 +76,19 @@ private enum Section: String, CaseIterable, Identifiable {
         case .bookmarks: .indigo
         case .performance: .teal
         case .privacy: .blue
-        case .extensions: .pink
+        case .advanced: .pink
         case .backup: .green
         }
     }
 }
 
 private struct SettingsRoot: View {
-    let extensions: [String]
-    @State private var section: Section = .appearance
+    @ObservedObject private var router = SettingsRouter.shared
+    private var section: SettingsPage { router.page }
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $section) {
+            List(selection: $router.page) {
                 Group {
                     HStack(spacing: 10) {
                         Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
@@ -91,11 +100,14 @@ private struct SettingsRoot: View {
                     .padding(.vertical, 8)
                     .selectionDisabled()
                 }
-                SwiftUI.Section("Look") {
-                    ForEach([Section.appearance, .tabs, .toolbar, .window]) { row($0) }
-                }
                 SwiftUI.Section("Browser") {
-                    ForEach([Section.general, .bookmarks, .performance, .privacy, .extensions, .backup]) { row($0) }
+                    ForEach([SettingsPage.general, .bookmarks, .performance, .privacy]) { row($0) }
+                }
+                SwiftUI.Section("Look") {
+                    ForEach([SettingsPage.appearance, .tabs, .toolbar, .window]) { row($0) }
+                }
+                SwiftUI.Section("More") {
+                    ForEach([SettingsPage.advanced, .backup]) { row($0) }
                 }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 210, max: 240)
@@ -113,7 +125,7 @@ private struct SettingsRoot: View {
         }
     }
 
-    private func row(_ s: Section) -> some View {
+    private func row(_ s: SettingsPage) -> some View {
         Label {
             Text(s.rawValue)
         } icon: {
@@ -137,7 +149,7 @@ private struct SettingsRoot: View {
         case .bookmarks: BookmarksPage()
         case .performance: PerformancePage()
         case .privacy: PrivacyPage()
-        case .extensions: ExtensionsPage(extensions: extensions)
+        case .advanced: AdvancedPage()
         case .backup: BackupPage()
         }
     }
@@ -479,8 +491,9 @@ private struct ToolbarPage: View {
             SwitchRow(label: "Centre the address", isOn: $store.settings.centerURL)
             SwitchRow(label: "Hide back and forward when there's nowhere to go", isOn: $store.settings.hideDisabledNav)
             SwitchRow(label: "Show home button", isOn: $store.settings.showHomeButton)
-            SwitchRow(label: "Show bookmarks bar", detail: "Only shows once you have a bookmark. ⇧⌘B",
+            SwitchRow(label: "Show bookmarks bar on pages", detail: "Only shows once you have a bookmark. ⇧⌘B",
                       isOn: $store.settings.showBookmarksBar)
+            SwitchRow(label: "Show bookmarks bar on the New Tab page", isOn: $store.settings.bookmarksOnNewTab)
         }
     }
 }
@@ -619,21 +632,11 @@ private struct PrivacyPage: View {
     }
 }
 
-private struct ExtensionsPage: View {
-    let extensions: [String]
+private struct AdvancedPage: View {
     @State private var css = (try? String(contentsOf: Settings.dir.appendingPathComponent("user.css"), encoding: .utf8)) ?? ""
     @State private var saved = true
 
     var body: some View {
-        Card(footer: "Put unpacked Safari web extensions in the Extensions folder, then restart Pebble. Right-click an extension's toolbar button to pin or unpin it.") {
-            if extensions.isEmpty { Text("None installed").foregroundStyle(.secondary) }
-            ForEach(extensions, id: \.self) { name in
-                HStack { Image(systemName: "puzzlepiece.extension"); Text(name) }
-            }
-            Row(label: "Extensions folder") {
-                Button("Open") { NSWorkspace.shared.open(Settings.dir.appendingPathComponent("Extensions")) }
-            }
-        }
         Card(title: "Custom CSS for every page") {
             TextEditor(text: $css)
                 .font(.system(.body, design: .monospaced))

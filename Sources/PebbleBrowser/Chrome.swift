@@ -12,9 +12,7 @@ final class ChromeView: NSView {
     let findBar = FindBar()
     /// Back, forward, reload, home.
     var navButtons: [NSButton] = [] { didSet { oldValue.forEach { $0.removeFromSuperview() }; navButtons.forEach(addSubview) } }
-    /// Pinned extension buttons.
-    var pinned: [NSView] = [] { didSet { oldValue.forEach { $0.removeFromSuperview() }; pinned.forEach(addSubview); needsLayout = true } }
-    /// Puzzle piece, Pebble look button, ☰.
+    /// Pebble look button, ☰.
     var endButtons: [NSButton] = [] { didSet { oldValue.forEach { $0.removeFromSuperview() }; endButtons.forEach(addSubview) } }
 
     private let toolbarFill = ColorView { Look.raised }
@@ -54,6 +52,14 @@ final class ChromeView: NSView {
         self.bookmarksVisible = bookmarksVisible
         bookmarks.isHidden = !bookmarksVisible
         flush = s.flushPage
+        needsLayout = true
+        superview?.needsLayout = true
+    }
+
+    func setBookmarksVisible(_ on: Bool) {
+        guard on != bookmarksVisible else { return }
+        bookmarksVisible = on
+        bookmarks.isHidden = !on
         needsLayout = true
         superview?.needsLayout = true
     }
@@ -142,11 +148,6 @@ final class ChromeView: NSView {
         for button in endButtons.reversed() where !button.isHidden {
             end -= b
             button.frame = NSRect(x: end, y: by, width: b, height: b)
-            end -= m.gap
-        }
-        for view in pinned.reversed() {
-            end -= b
-            view.frame = NSRect(x: end, y: by, width: b, height: b)
             end -= m.gap
         }
         end -= m.gap
