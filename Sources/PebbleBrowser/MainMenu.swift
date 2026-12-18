@@ -11,6 +11,7 @@ enum MainMenu {
             item("About Pebble Browser", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
             item("Settings…", #selector(Browser.showSettings(_:)), ","),
+            item("Check for Updates…", #selector(Browser.checkForUpdates(_:))),
             .separator(),
             item("Hide Pebble Browser", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),

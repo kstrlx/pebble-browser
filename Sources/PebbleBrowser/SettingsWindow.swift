@@ -527,7 +527,16 @@ private struct WindowPage: View {
 
 private struct GeneralPage: View {
     @ObservedObject private var store = SettingsStore.shared
+    @ObservedObject private var updater = Updater.shared
     var body: some View {
+        Card(title: "Updates", footer: updater.status.isEmpty ? nil : updater.status) {
+            Row(label: "Pebble \(Updater.currentVersion)") {
+                if updater.busy { ProgressView().controlSize(.small) }
+                Button("Check Now") { updater.check(userInitiated: true) }.disabled(updater.busy)
+            }
+            SwitchRow(label: "Check for updates automatically", detail: "Once a day. Pebble asks before installing.",
+                      isOn: $store.settings.autoUpdate)
+        }
         Card {
             Row(label: "Home page") {
                 TextField("", text: $store.settings.homePage, prompt: Text("https://www.google.com"))

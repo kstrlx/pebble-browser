@@ -601,6 +601,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         Bookmarks.shared.toggle(url: url, title: tab.title)
     }
     @objc func toggleBookmarksBar(_ sender: Any?) { SettingsStore.shared.settings.showBookmarksBar.toggle() }
+    @objc func checkForUpdates(_ sender: Any?) { Updater.shared.check(userInitiated: true) }
     @objc func showBookmarksSettings(_ sender: Any?) { SettingsWindow.show(.bookmarks) }
     @objc func showSettings(_ sender: Any?) {
         SettingsWindow.show(.general)

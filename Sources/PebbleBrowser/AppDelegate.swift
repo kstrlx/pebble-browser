@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pendingURLs.forEach { browser.openTab(url: $0) }
         pendingURLs.removeAll()
         Task { await browser.extensions.loadAll() }
+        Updater.shared.start()
         NSApp.activate()
     }
 

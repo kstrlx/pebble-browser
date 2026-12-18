@@ -21,6 +21,16 @@ Needs macOS 26 or later and Xcode.
 
 Grey tab titles are unloaded tabs.
 
+## Updates
+
+Pebble checks GitHub Releases once a day (and from Pebble Browser → Check for Updates…).
+When a newer version exists it asks, then downloads it, swaps it in (the old app goes to the
+Trash) and restarts with your tabs. Turn this off in Settings → General.
+
+To publish a version, commit your changes, then:
+
+    ./scripts/release.sh 1.2.0 "What changed"
+
 ## Customizing
 
 Open Settings with Cmd-, (or ☰ → Settings). The palette button in the toolbar is a quick

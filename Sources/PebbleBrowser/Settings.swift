@@ -68,6 +68,9 @@ struct Settings: Codable, Equatable {
     var searchSuggestions = true
     var restoreSession = true
     var defaultZoom: Double = 1.0
+    /// Check GitHub for a newer Pebble once a day and offer to install it.
+    var autoUpdate = true
+    var skippedVersion = ""
 
     // Performance
     /// Background tabs idle this long are unloaded (their page process exits).
