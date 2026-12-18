@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import WebKit
 
-/// The Settings window (Cmd-,). Every change applies at once; nothing needs a restart
-/// except adding or removing extensions.
+/// The Settings window (Cmd-,), with macOS-style toolbar tabs. Every change applies at once;
+/// nothing needs a restart except adding or removing extensions.
 @MainActor
 final class SettingsWindow: NSWindowController {
     static var shared: SettingsWindow?
@@ -11,38 +11,36 @@ final class SettingsWindow: NSWindowController {
     static func show(extensions: [String]) {
         let controller = shared ?? SettingsWindow(extensions: extensions)
         shared = controller
-        controller.window?.center()
+        if controller.window?.isVisible == false { controller.window?.center() }
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
     }
 
     private init(extensions: [String]) {
-        let host = NSHostingController(rootView: SettingsView(extensions: extensions))
-        let window = NSWindow(contentViewController: host)
-        window.title = "Settings"
+        let tabs = NSTabViewController()
+        tabs.tabStyle = .toolbar
+        func pane<V: View>(_ title: String, _ symbol: String, _ view: V) {
+            let host = NSHostingController(rootView: view.frame(width: 540).fixedSize(horizontal: false, vertical: true))
+            host.sizingOptions = [.preferredContentSize]
+            let item = NSTabViewItem(viewController: host)
+            item.label = title
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+            tabs.addTabViewItem(item)
+        }
+        pane("Appearance", "paintpalette", AppearancePane())
+        pane("General", "gearshape", GeneralPane())
+        pane("Bookmarks", "bookmark", BookmarksPane().frame(height: 360))
+        pane("Performance", "gauge.with.dots.needle.33percent", PerformancePane())
+        pane("Privacy", "hand.raised", PrivacyPane())
+        pane("Advanced", "wrench.and.screwdriver", AdvancedPane(extensions: extensions))
+        let window = NSWindow(contentViewController: tabs)
         window.styleMask = [.titled, .closable]
+        window.toolbarStyle = .preference
         window.isReleasedWhenClosed = false
         super.init(window: window)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
-}
-
-private struct SettingsView: View {
-    let extensions: [String]
-
-    var body: some View {
-        SwiftUI.TabView {
-            AppearancePane().tabItem { Label("Appearance", systemImage: "paintbrush") }
-            GeneralPane().tabItem { Label("General", systemImage: "gearshape") }
-            BookmarksPane().tabItem { Label("Bookmarks", systemImage: "bookmark") }
-            PerformancePane().tabItem { Label("Performance", systemImage: "memorychip") }
-            PrivacyPane().tabItem { Label("Privacy", systemImage: "hand.raised") }
-            AdvancedPane(extensions: extensions).tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }
-        }
-        .padding(20)
-        .frame(width: 560, height: 460)
-    }
 }
 
 private struct AppearancePane: View {

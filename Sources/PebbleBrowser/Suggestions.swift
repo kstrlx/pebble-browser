@@ -15,11 +15,11 @@ final class Suggestions: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private(set) var items: [Item] = []
     private let panel: SuggestionPanel
     private let table = NSTableView()
-    private weak var field: NSTextField?
+    private weak var field: NSView?
     private var task: URLSessionDataTask?
     private var lastQuery = ""
 
-    init(field: NSTextField) {
+    init(field: NSView) {
         self.field = field
         panel = SuggestionPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         super.init()
@@ -122,7 +122,7 @@ final class Suggestions: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         table.selectRowIndexes([0], byExtendingSelection: false)
         let fieldRect = window.convertToScreen(field.convert(field.bounds, to: nil))
         let height = CGFloat(list.count) * (table.rowHeight + 2) + 10
-        panel.setFrame(NSRect(x: fieldRect.minX, y: fieldRect.minY - height - 4, width: fieldRect.width, height: height), display: true)
+        panel.setFrame(NSRect(x: fieldRect.minX, y: fieldRect.minY - height - 6, width: fieldRect.width, height: height), display: true)
         if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
         panel.orderFront(nil)
     }
@@ -147,11 +147,11 @@ final class Suggestions: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let item = items[row]
         let icon = NSImageView()
+        icon.imageScaling = .scaleNone
         switch item.kind {
-        case .search, .suggestion: icon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
-        case .url: icon.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
-        case .history:
-            icon.image = Favicons.cached(for: item.url) ?? NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
+        case .search, .suggestion: icon.image = Icons.symbol("magnifyingglass", pointSize: 13)
+        case .url: icon.image = Icons.symbol("globe", pointSize: 13)
+        case .history: icon.image = Icons.fit(Favicons.cached(for: item.url)) ?? Icons.symbol("clock", pointSize: 13)
         }
         icon.contentTintColor = .secondaryLabelColor
         let title = NSTextField(labelWithString: item.title)
@@ -164,8 +164,8 @@ final class Suggestions: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         let row = NSStackView(views: [icon, title, detail])
         row.spacing = 8
         row.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
-        icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        icon.widthAnchor.constraint(equalToConstant: Icons.size).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: Icons.size).isActive = true
         return row
     }
 }

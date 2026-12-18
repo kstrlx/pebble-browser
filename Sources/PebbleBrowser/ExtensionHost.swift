@@ -39,7 +39,7 @@ final class ExtensionHost: NSObject, WKWebExtensionControllerDelegate {
                 NSLog("PebbleBrowser: could not load extension \(dir.lastPathComponent): \(error.localizedDescription)")
             }
         }
-        browser?.setExtensionButtons(contexts)
+        browser?.setExtensionButtons()
     }
 
     // MARK: Delegate

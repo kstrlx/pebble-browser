@@ -17,6 +17,8 @@ struct Settings: Codable, Equatable {
     var showBookmarksBar = true
     var showHomeButton = false
     var defaultZoom: Double = 1.0
+    /// Extensions not pinned to the toolbar (still in the puzzle-piece menu).
+    var hiddenExtensions: [String] = []
 
     // General
     var homePage = "https://www.google.com"

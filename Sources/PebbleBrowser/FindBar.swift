@@ -19,8 +19,9 @@ final class FindBar: NSView, NSSearchFieldDelegate {
         status.textColor = .secondaryLabelColor
         status.font = .systemFont(ofSize: 11)
 
-        let previous = button("chevron.up", "Previous", #selector(findPrevious))
-        let next = button("chevron.down", "Next", #selector(findNext))
+        wantsLayer = true
+        let previous = button("chevron.up", "Previous (⇧⌘G)", #selector(findPrevious))
+        let next = button("chevron.down", "Next (⌘G)", #selector(findNext))
         let done = NSButton(title: "Done", target: self, action: #selector(close))
         done.bezelStyle = .push
         done.controlSize = .small
@@ -76,9 +77,12 @@ final class FindBar: NSView, NSSearchFieldDelegate {
     }
 
     private func button(_ symbol: String, _ label: String, _ action: Selector) -> NSButton {
-        let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: self, action: action)
-        b.isBordered = false
-        b.toolTip = label
+        let b = ToolbarButton(symbol: symbol, label: label, side: 26)
+        b.target = self
+        b.action = action
         return b
     }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { layer?.backgroundColor = Palette.toolbar.cgColor }
 }

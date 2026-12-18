@@ -65,9 +65,13 @@ enum MainMenu {
         bookmarks.submenu = bookmarksMenu
         main.addItem(bookmarks)
 
+        let arrowRight = String(Character(UnicodeScalar(NSRightArrowFunctionKey)!))
+        let arrowLeft = String(Character(UnicodeScalar(NSLeftArrowFunctionKey)!))
         var tabItems: [NSMenuItem] = [
             item("Show Next Tab", #selector(Browser.nextTab(_:)), "]", [.command, .shift]),
             item("Show Previous Tab", #selector(Browser.previousTab(_:)), "[", [.command, .shift]),
+            item("Next Tab", #selector(Browser.nextTab(_:)), arrowRight, [.command, .option]),
+            item("Previous Tab", #selector(Browser.previousTab(_:)), arrowLeft, [.command, .option]),
             .separator(),
         ]
         for n in 1...9 {
@@ -109,7 +113,7 @@ enum MainMenu {
     fileprivate static func pageItem(title: String, url: URL) -> NSMenuItem {
         let entry = NSMenuItem(title: String(title.prefix(70)), action: #selector(Browser.openURLFromMenu(_:)), keyEquivalent: "")
         entry.representedObject = url
-        entry.image = Favicons.cached(for: url) ?? NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+        entry.image = Icons.fit(Favicons.cached(for: url)) ?? Icons.symbol("globe")
         entry.toolTip = url.absoluteString
         return entry
     }
