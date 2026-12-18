@@ -108,6 +108,14 @@ final class ExtensionHost: NSObject, WKWebExtensionControllerDelegate {
         }
         popover.behavior = .transient
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        // Some popups report a huge content size; keep them menu-sized.
+        let size = popover.contentSize
+        popover.contentSize = NSSize(width: min(max(size.width, 280), 400), height: min(max(size.height, 200), 600))
         completionHandler(nil)
+    }
+
+    func webExtensionController(_ controller: WKWebExtensionController, didUpdate action: WKWebExtension.Action,
+                                forExtensionContext context: WKWebExtensionContext) {
+        browser?.refreshExtensionButtons()
     }
 }

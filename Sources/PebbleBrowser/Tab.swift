@@ -11,6 +11,7 @@ final class Tab: NSObject {
     private(set) var title: String
     private var savedState: Any?
     var lastActive = Date()
+    var favicon: NSImage?
     private var observers: [NSKeyValueObservation] = []
 
     init(browser: Browser, url: URL?, title: String? = nil, state: Any? = nil) {
@@ -18,6 +19,7 @@ final class Tab: NSObject {
         self.url = url
         self.title = title ?? url?.host() ?? "New Tab"
         self.savedState = state
+        self.favicon = Favicons.cached(for: url)
         super.init()
     }
 
@@ -40,6 +42,7 @@ final class Tab: NSObject {
         if let webView { return webView }
         let webView = WKWebView(frame: .zero, configuration: browser!.webViewConfiguration())
         attach(webView)
+        webView.pageZoom = SettingsStore.shared.settings.defaultZoom
         if let state = savedState {
             webView.interactionState = state
             savedState = nil
@@ -82,6 +85,7 @@ final class Tab: NSObject {
                 MainActor.assumeIsolated {
                     guard let self, let t = wv.title, !t.isEmpty else { return }
                     self.title = t
+                    if let u = wv.url { History.shared.updateTitle(u, title: t) }
                     self.browser?.tabDidChange(self, .title)
                 }
             },
@@ -97,6 +101,9 @@ final class Tab: NSObject {
                     guard let self else { return }
                     self.browser?.tabDidChange(self, .loading)
                 }
+            },
+            webView.observe(\.estimatedProgress) { [weak self] _, _ in
+                MainActor.assumeIsolated { if let self { self.browser?.tabProgressChanged(self) } }
             },
             webView.observe(\.canGoBack) { [weak self] _, _ in
                 MainActor.assumeIsolated { if let self { self.browser?.tabDidChange(self, []) } }
@@ -132,6 +139,22 @@ extension Tab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         Downloads.shared.track(download)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let url = webView.url else { return }
+        History.shared.record(url, title: webView.title)
+        guard SettingsStore.shared.settings.showFavicons else { return }
+        Favicons.fetch(from: webView) { [weak self] image in
+            guard let self, self.webView?.url?.host() == url.host() else { return }
+            self.favicon = image
+            self.browser?.tabDidChange(self, [])
+        }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        favicon = Favicons.cached(for: webView.url)
+        browser?.tabDidChange(self, [])
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

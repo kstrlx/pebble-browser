@@ -7,7 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build()
-        let browser = Browser(settings: Settings.load())
+        let browser = Browser()
         self.browser = browser
         browser.showWindow(nil)
         browser.restoreSession()

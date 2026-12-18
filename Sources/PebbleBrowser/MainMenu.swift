@@ -10,8 +10,7 @@ enum MainMenu {
         main.addItem(submenu("Pebble Browser", [
             item("About Pebble Browser", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
-            item("Open Pebble Folder…", #selector(Browser.openPebbleFolder(_:)), ","),
-            item("Reload Customizations", #selector(Browser.reloadCustomizationsAction(_:)), "r", [.command, .option]),
+            item("Settings…", #selector(Browser.showSettings(_:)), ","),
             .separator(),
             item("Hide Pebble Browser", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
@@ -21,7 +20,10 @@ enum MainMenu {
 
         main.addItem(submenu("File", [
             item("New Tab", #selector(Browser.newTab(_:)), "t"),
+            item("Reopen Closed Tab", #selector(Browser.reopenClosedTab(_:)), "t", [.command, .shift]),
+            item("Duplicate Tab", #selector(Browser.duplicateTab(_:))),
             item("Open Location…", #selector(Browser.focusAddress(_:)), "l"),
+            .separator(),
             item("Close Tab", #selector(Browser.closeTab(_:)), "w"),
         ]))
 
@@ -33,10 +35,17 @@ enum MainMenu {
             item("Copy", #selector(NSText.copy(_:)), "c"),
             item("Paste", #selector(NSText.paste(_:)), "v"),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
+            .separator(),
+            item("Find in Page…", #selector(Browser.findInPage(_:)), "f"),
+            item("Find Next", #selector(Browser.findNext(_:)), "g"),
+            item("Find Previous", #selector(Browser.findPrevious(_:)), "g", [.command, .shift]),
         ]))
 
         main.addItem(submenu("View", [
             item("Reload Page", #selector(Browser.reloadPage(_:)), "r"),
+            item("Reload Custom CSS and Scripts", #selector(Browser.reloadCustomizationsAction(_:)), "r", [.command, .option]),
+            .separator(),
+            item("Show or Hide Bookmarks Bar", #selector(Browser.toggleBookmarksBar(_:)), "b", [.command, .shift]),
             .separator(),
             item("Zoom In", #selector(Browser.zoomIn(_:)), "+"),
             item("Zoom In", #selector(Browser.zoomIn(_:)), "="),
@@ -46,10 +55,15 @@ enum MainMenu {
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ]))
 
-        main.addItem(submenu("History", [
-            item("Back", #selector(Browser.goBack(_:)), "["),
-            item("Forward", #selector(Browser.goForward(_:)), "]"),
-        ]))
+        let history = NSMenuItem(title: "History", action: nil, keyEquivalent: "")
+        history.submenu = historyMenu()
+        main.addItem(history)
+
+        let bookmarks = NSMenuItem(title: "Bookmarks", action: nil, keyEquivalent: "")
+        let bookmarksMenu = NSMenu(title: "Bookmarks")
+        bookmarksMenu.delegate = BookmarksMenuFiller.shared
+        bookmarks.submenu = bookmarksMenu
+        main.addItem(bookmarks)
 
         var tabItems: [NSMenuItem] = [
             item("Show Next Tab", #selector(Browser.nextTab(_:)), "]", [.command, .shift]),
@@ -69,7 +83,15 @@ enum MainMenu {
         return main
     }
 
-    private static func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
+    /// History menu: back/forward plus recently visited pages, filled each time it opens.
+    static func historyMenu() -> NSMenu {
+        let menu = NSMenu(title: "History")
+        menu.delegate = HistoryMenuFiller.shared
+        HistoryMenuFiller.shared.menuNeedsUpdate(menu)
+        return menu
+    }
+
+    fileprivate static func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
         let menu = NSMenu(title: title)
         items.forEach(menu.addItem)
         let holder = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -77,10 +99,55 @@ enum MainMenu {
         return holder
     }
 
-    private static func item(_ title: String, _ action: Selector, _ key: String = "",
-                             _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+    fileprivate static func item(_ title: String, _ action: Selector, _ key: String = "",
+                                 _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
         item.keyEquivalentModifierMask = modifiers
         return item
+    }
+
+    fileprivate static func pageItem(title: String, url: URL) -> NSMenuItem {
+        let entry = NSMenuItem(title: String(title.prefix(70)), action: #selector(Browser.openURLFromMenu(_:)), keyEquivalent: "")
+        entry.representedObject = url
+        entry.image = Favicons.cached(for: url) ?? NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+        entry.toolTip = url.absoluteString
+        return entry
+    }
+}
+
+@MainActor
+private final class HistoryMenuFiller: NSObject, NSMenuDelegate {
+    static let shared = HistoryMenuFiller()
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        menu.addItem(MainMenu.item("Back", #selector(Browser.goBack(_:)), "["))
+        menu.addItem(MainMenu.item("Forward", #selector(Browser.goForward(_:)), "]"))
+        menu.addItem(MainMenu.item("Reopen Closed Tab", #selector(Browser.reopenClosedTab(_:)), "t", [.command, .shift]))
+        menu.addItem(.separator())
+        let header = NSMenuItem(title: "Recently Visited", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        for entry in History.shared.recent(limit: 20) {
+            guard let url = URL(string: entry.url) else { continue }
+            menu.addItem(MainMenu.pageItem(title: entry.title.isEmpty ? entry.url : entry.title, url: url))
+        }
+    }
+}
+
+@MainActor
+private final class BookmarksMenuFiller: NSObject, NSMenuDelegate {
+    static let shared = BookmarksMenuFiller()
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        menu.addItem(MainMenu.item("Bookmark This Page", #selector(Browser.bookmarkPage(_:)), "d"))
+        menu.addItem(MainMenu.item("Show or Hide Bookmarks Bar", #selector(Browser.toggleBookmarksBar(_:)), "b", [.command, .shift]))
+        menu.addItem(MainMenu.item("Edit Bookmarks…", #selector(Browser.showSettings(_:))))
+        menu.addItem(.separator())
+        for bookmark in Bookmarks.shared.items {
+            guard let url = URL(string: bookmark.url) else { continue }
+            menu.addItem(MainMenu.pageItem(title: bookmark.title, url: url))
+        }
     }
 }

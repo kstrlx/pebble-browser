@@ -9,13 +9,12 @@ import WebKit
 @MainActor
 final class MemoryManager {
     private unowned let browser: Browser
-    private let settings: Settings
+    private var settings: Settings { SettingsStore.shared.settings }
     private var timer: Timer?
     private var pressure: DispatchSourceMemoryPressure?
 
-    init(browser: Browser, settings: Settings) {
+    init(browser: Browser) {
         self.browser = browser
-        self.settings = settings
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.sweep() }
         }

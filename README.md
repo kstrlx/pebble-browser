@@ -24,15 +24,27 @@ Grey tab titles are unloaded tabs.
 
 ## Customizing
 
-Everything lives in `~/Library/Application Support/PebbleBrowser/` (Pebble Browser menu, then Open Pebble Folder, or Cmd-,):
+Open Settings with Cmd-, (or the ⋯ button). Changes apply at once:
 
-| File | What it does |
+- **Appearance:** theme, accent colour, tab size, see-through toolbar, site icons, bookmarks bar, home button, default zoom
+- **General:** home page, search engine (Google, DuckDuckGo, Bing, Brave, or a custom URL), search suggestions, reopen tabs on start
+- **Bookmarks:** rename, reorder, delete
+- **Performance:** when background tabs unload, how many stay loaded, autoplay
+- **Privacy:** clear history, clear cookies and website data
+- **Advanced:** installed extensions, custom CSS for every page
+
+Files in `~/Library/Application Support/PebbleBrowser/`:
+
+| File | What it holds |
 |---|---|
-| `settings.json` | `homePage`, `searchURL` (`%s` is the query), `unloadAfterMinutes`, `maxLiveTabs`, `blockAutoplay` |
-| `user.css` | CSS added to every page |
-| `UserScripts/*.js` | Tampermonkey-style userscripts (`@match`, `@include`, `@exclude`, `@run-at`, `GM_addStyle`, `GM_getValue`/`GM_setValue`). No `GM_xmlhttpRequest`. |
-| `Extensions/<name>/` | Unpacked web extensions (a folder with `manifest.json`), loaded with WKWebExtension |
-
-After editing `user.css` or userscripts, use Pebble Browser menu, then Reload Customizations (Cmd-Option-R). Settings and extensions apply on restart.
+| `settings.json` | Everything in the Settings window |
+| `bookmarks.json`, `history.sqlite` | Bookmarks and history |
+| `user.css` | Custom CSS (also editable in Settings, Advanced) |
+| `UserScripts/*.js` | Tampermonkey-style userscripts (`@match`, `@include`, `@exclude`, `@run-at`, `GM_addStyle`, `GM_getValue`/`GM_setValue`). No `GM_xmlhttpRequest`. Reload with Cmd-Option-R. |
+| `Extensions/<name>/` | Unpacked web extensions, loaded on start |
 
 Extensions get every permission they ask for, because you installed them by hand. Only add extensions you trust.
+
+## Features
+
+Tabs with site icons (drag to reorder, right-click for more, middle-click to close), address bar suggestions from history and your search engine, bookmarks bar and star (Cmd-D), History and Bookmarks menus, reopen closed tab (Cmd-Shift-T), find in page (Cmd-F, Cmd-G), loading bar, new-tab page with your most visited sites, downloads to ~/Downloads, web extension toolbar buttons with badges and right-click menus.
