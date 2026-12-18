@@ -33,12 +33,14 @@ Pebble Firefox add-on:
   stretch tabs to fill the bar, site icons
 - **Toolbar:** Standard, Tabs below, One row or Auto-hide layout; centred address, hide back and
   forward when there's nowhere to go, home button, bookmarks bar
-- **Window:** corners (Square to Large), spacing (Compact, Normal, Roomy), page as a rounded card
-  or edge to edge, window buttons (macOS, GNOME or system) on the left or right
+- **Window:** corners (Square to Large), spacing (Compact, Normal, Roomy), window buttons
+  (macOS, GNOME or system) on the left or right. They stay visible in full screen.
 - **General:** home page, search engine (Google, DuckDuckGo, Bing, Brave, or a custom URL), search suggestions, reopen tabs on start, default zoom
 - **Bookmarks:** rename, reorder, delete
 - **Performance:** when background tabs unload, how many stay loaded, autoplay
 - **Privacy:** clear history, clear cookies and website data
+- **Extensions:** switch installed extensions on or off, remove them, install uBlock Origin Lite
+  from the catalog, or install an unpacked Safari extension from a folder
 - **Advanced:** custom CSS for every page
 - **Backup:** export settings to a file, import them, or reset to the defaults
 
@@ -48,11 +50,13 @@ Files in `~/Library/Application Support/PebbleBrowser/`:
 |---|---|
 | `settings.json` | Everything in the Settings window |
 | `shortcuts.json` | New Tab shortcuts you added or removed |
+| `Extensions/<id>/` | Installed extensions (unpacked) |
 | `bookmarks.json`, `history.sqlite` | Bookmarks and history |
 | `user.css` | Custom CSS (also editable in Settings, Advanced) |
 | `UserScripts/*.js` | Tampermonkey-style userscripts (`@match`, `@include`, `@exclude`, `@run-at`, `GM_addStyle`, `GM_getValue`/`GM_setValue`). No `GM_xmlhttpRequest`. Reload with Cmd-Option-R. |
 
-Web extensions are not supported in 1.0. They will come back in a later build.
+Only enabled extensions load. The puzzle-piece button appears only while at least one is on.
+Extensions get every permission they ask for, so only install ones you trust.
 
 ## Features
 

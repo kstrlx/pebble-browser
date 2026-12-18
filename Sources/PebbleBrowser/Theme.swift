@@ -37,6 +37,8 @@ enum Look {
     static let fgSecondary = dynamicMix(\.fg, \.bg, 0.38)
     static let fgTertiary = dynamicMix(\.fg, \.bg, 0.6)
     static let divider = dynamicMix(\.bg, \.fg, 0.14)
+    /// Between tabs: stronger than other dividers so it reads clearly on every theme.
+    static let tabDivider = dynamicMix(\.bg, \.fg, 0.32)
     static let inactiveLight = dynamicMix(\.bg, \.fg, 0.2)
 }
 

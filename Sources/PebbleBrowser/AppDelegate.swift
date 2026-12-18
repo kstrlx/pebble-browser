@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         browser.restoreSession()
         pendingURLs.forEach { browser.openTab(url: $0) }
         pendingURLs.removeAll()
+        Task { await browser.extensions.loadAll() }
         NSApp.activate()
     }
 

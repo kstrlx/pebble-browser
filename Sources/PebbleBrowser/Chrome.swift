@@ -12,7 +12,9 @@ final class ChromeView: NSView {
     let findBar = FindBar()
     /// Back, forward, reload, home.
     var navButtons: [NSButton] = [] { didSet { oldValue.forEach { $0.removeFromSuperview() }; navButtons.forEach(addSubview) } }
-    /// Pebble look button, ☰.
+    /// Pinned extension buttons.
+    var pinned: [NSView] = [] { didSet { oldValue.forEach { $0.removeFromSuperview() }; pinned.forEach(addSubview); needsLayout = true } }
+    /// Puzzle piece (only with an extension enabled), Pebble look button, ☰.
     var endButtons: [NSButton] = [] { didSet { oldValue.forEach { $0.removeFromSuperview() }; endButtons.forEach(addSubview) } }
 
     private let toolbarFill = ColorView { Look.raised }
@@ -23,9 +25,14 @@ final class ChromeView: NSView {
     private var buttonsStyle: Settings.WindowButtons = .macOS
     private var buttonsOnRight = false
     private var bookmarksVisible = true
-    private var flush = false
     var showFind = false { didSet { findBar.isHidden = !showFind; needsLayout = true; superview?.needsLayout = true } }
-    var fullScreen = false { didSet { needsLayout = true } }
+    /// In full screen macOS hides the system buttons, so Pebble always draws its own there.
+    var fullScreen = false {
+        didSet {
+            windowButtons.style = fullScreen && buttonsStyle == .system ? .macOS : buttonsStyle
+            needsLayout = true
+        }
+    }
     private(set) var totalHeight: CGFloat = 90
 
     override init(frame: NSRect) {
@@ -44,14 +51,13 @@ final class ChromeView: NSView {
         style = s.tabStyle
         buttonsStyle = s.windowButtons
         buttonsOnRight = s.windowButtonsOnRight
-        windowButtons.style = s.windowButtons
+        windowButtons.style = fullScreen && s.windowButtons == .system ? .macOS : s.windowButtons
         windowButtons.isHidden = s.windowButtons == .system
         tabStrip.style = s.tabStyle
         tabStrip.fill = s.fillTabs
         tabStrip.joinsBelow = s.layout != .tabsBelow
         self.bookmarksVisible = bookmarksVisible
         bookmarks.isHidden = !bookmarksVisible
-        flush = s.flushPage
         needsLayout = true
         superview?.needsLayout = true
     }
@@ -74,7 +80,6 @@ final class ChromeView: NSView {
         }
         if bookmarksVisible { h += m.bookmarksRow }
         if showFind { h += 40 }
-        if !flush { h += 0 }
         return h
     }
 
@@ -84,7 +89,7 @@ final class ChromeView: NSView {
         totalHeight = measure()
 
         // Space kept clear for the window buttons.
-        let showOwn = buttonsStyle != .system && !fullScreen
+        let showOwn = buttonsStyle != .system || fullScreen
         let ownWidth = windowButtons.width + 2 * m.pad + 6
         var left = m.pad, right = m.pad
         if buttonsStyle == .system && !fullScreen { left = 80 }
@@ -128,7 +133,6 @@ final class ChromeView: NSView {
         if bookmarksVisible { y += m.bookmarksRow }
         findBar.frame = NSRect(x: m.pad, y: y, width: w - 2 * m.pad, height: 40)
         if showFind { y += 40 }
-        separator.isHidden = !flush
         separator.frame = NSRect(x: 0, y: totalHeight - 1, width: w, height: 1)
     }
 
@@ -148,6 +152,11 @@ final class ChromeView: NSView {
         for button in endButtons.reversed() where !button.isHidden {
             end -= b
             button.frame = NSRect(x: end, y: by, width: b, height: b)
+            end -= m.gap
+        }
+        for view in pinned.reversed() {
+            end -= b
+            view.frame = NSRect(x: end, y: by, width: b, height: b)
             end -= m.gap
         }
         end -= m.gap
@@ -195,23 +204,19 @@ final class RootView: NSView {
     override var isFlipped: Bool { true }
 
     override func layout() {
-        let m = Look.metrics
         let h = chrome.measure()
         let w = bounds.width
-        let flush = card.flush
         if autoHide {
             chrome.frame = NSRect(x: 0, y: revealed ? 0 : -h - 8, width: w, height: h)
             chrome.layer?.shadowOpacity = revealed ? 0.18 : 0
             chrome.layer?.shadowRadius = 8
             chrome.layer?.shadowOffset = NSSize(width: 0, height: -2)
-            let top: CGFloat = flush ? 0 : m.pad
-            card.frame = flush ? NSRect(x: 0, y: 0, width: w, height: bounds.height)
-                : NSRect(x: m.pad, y: top, width: w - 2 * m.pad, height: bounds.height - top - m.pad)
+            card.frame = NSRect(x: 0, y: 0, width: w, height: bounds.height)
         } else {
             chrome.frame = NSRect(x: 0, y: 0, width: w, height: h)
             chrome.layer?.shadowOpacity = 0
-            card.frame = flush ? NSRect(x: 0, y: h, width: w, height: bounds.height - h)
-                : NSRect(x: m.pad, y: h, width: w - 2 * m.pad, height: bounds.height - h - m.pad)
+            // The page fills the window edge to edge; only the chrome above it is padded.
+            card.frame = NSRect(x: 0, y: h, width: w, height: bounds.height - h)
         }
     }
 

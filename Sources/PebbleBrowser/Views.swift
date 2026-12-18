@@ -52,6 +52,14 @@ final class WindowButtons: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         rebuild()
+        NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: nil, queue: .main) {
+            [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, self.minimizeAfterFullScreen, (note.object as? NSWindow) === self.window else { return }
+                self.minimizeAfterFullScreen = false
+                self.window?.miniaturize(nil)
+            }
+        }
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.controls.forEach { $0.needsDisplay = true } }
@@ -60,6 +68,9 @@ final class WindowButtons: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Set when Minimise is clicked in full screen; the window minimises once it has left full screen.
+    var minimizeAfterFullScreen = false
 
     var width: CGFloat { style == .gnome ? 3 * 24 + 2 * 8 : 3 * 12 + 2 * 8 }
 
@@ -150,9 +161,20 @@ private final class WindowControl: NSControl {
         guard fire else { return }
         switch kind {
         case .close: window.performClose(nil)
-        case .minimize: window.performMiniaturize(nil)
+        case .minimize:
+            // macOS can't minimise a full-screen window: leave full screen first, then minimise.
+            if window.styleMask.contains(.fullScreen) {
+                owner.minimizeAfterFullScreen = true
+                window.toggleFullScreen(nil)
+            } else {
+                window.performMiniaturize(nil)
+            }
         case .zoom:
-            if owner.gnome || event.modifierFlags.contains(.option) { window.performZoom(nil) } else { window.toggleFullScreen(nil) }
+            if window.styleMask.contains(.fullScreen) || !(owner.gnome || event.modifierFlags.contains(.option)) {
+                window.toggleFullScreen(nil)
+            } else {
+                window.performZoom(nil)
+            }
         }
     }
 
@@ -171,6 +193,8 @@ final class TabStripView: NSView {
     var fill = false { didSet { needsLayout = true } }
     /// Connected tabs join the toolbar below them (true) or above them (false).
     var joinsBelow = true
+    /// One divider per gap between tabs. Ones touching a selected or hovered tab fade out.
+    private var dividers: [ColorView] = []
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -200,6 +224,39 @@ final class TabStripView: NSView {
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 { window?.performZoom(nil); return }
         window?.performDrag(with: event)
+    }
+
+    private func layoutDividers(tabY: CGFloat, tabHeight: CGFloat) {
+        let gaps = style == .segmented ? 0 : max(0, tabViews.count - 1)
+        while dividers.count < gaps {
+            let d = ColorView { Look.tabDivider }
+            addSubview(d, positioned: .below, relativeTo: newTabButton)
+            dividers.append(d)
+        }
+        while dividers.count > gaps { dividers.removeLast().removeFromSuperview() }
+        for (i, d) in dividers.enumerated() {
+            let left = tabViews[i].frame
+            let h = (tabHeight * 0.5).rounded()
+            d.frame = NSRect(x: left.maxX + (spacing - 1) / 2, y: tabY + (tabHeight - h) / 2, width: 1, height: h)
+        }
+        updateDividers(animated: false)
+    }
+
+    /// Hides dividers next to the selected tab and the tab under the mouse.
+    func updateDividers(animated: Bool = true) {
+        for (i, d) in dividers.enumerated() where i + 1 < tabViews.count {
+            let a = tabViews[i], b = tabViews[i + 1]
+            let hidden = a.isSelected || b.isSelected || a.isHovering || b.isHovering
+            let alpha: CGFloat = hidden ? 0 : 1
+            if animated {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.15
+                    d.animator().alphaValue = alpha
+                }
+            } else {
+                d.alphaValue = alpha
+            }
+        }
     }
 
     /// Which slot a point along the strip falls in (for drag-to-reorder).
@@ -236,12 +293,11 @@ final class TabStripView: NSView {
         }
 
         var x: CGFloat = style == .segmented ? 3 : 0
-        for (i, tab) in tabViews.enumerated() {
+        for tab in tabViews {
             tab.frame = NSRect(x: x, y: tabY, width: width, height: tabHeight)
-            let next = i + 1 < tabViews.count ? tabViews[i + 1] : nil
-            tab.showDivider = !(tab.isSelected || (next?.isSelected ?? true))
             x += width + spacing
         }
+        layoutDividers(tabY: tabY, tabHeight: tabHeight)
         let end = tabViews.isEmpty ? x : x - spacing
         track.isHidden = style != .segmented
         if style == .segmented {
@@ -263,11 +319,17 @@ final class TabView: NSView {
     private let label = makeLabel()
     private let closeButton = HoverButton()
     private(set) var isSelected = false
-    private var hovering = false { didSet { needsLayout = true; needsDisplay = true } }
+    private var hovering = false {
+        didSet {
+            needsLayout = true
+            needsDisplay = true
+            (superview as? TabStripView)?.updateDividers()
+        }
+    }
+    var isHovering: Bool { hovering }
     private var style: Settings.TabStyle = .pill
     private var centerTitle = false
     private var closeOnHover = false
-    var showDivider = false { didSet { if showDivider != oldValue { needsDisplay = true } } }
     var joinsBelow = true
 
     init(browser: Browser, tab: Tab) {
@@ -364,10 +426,6 @@ final class TabView: NSView {
             if isSelected { fillConnected(r) } else if hovering { fill(Look.hover, bounds.insetBy(dx: 2, dy: 3), r) }
         case .segmented:
             if isSelected { fill(Look.raised, bounds, r, shadow: true) } else if hovering { fill(Look.hover, bounds, r) }
-        }
-        if showDivider && (style == .pill || style == .connected) {
-            Look.divider.setFill()
-            NSRect(x: bounds.width + 1.5, y: bounds.height * 0.28, width: 1, height: bounds.height * 0.44).fill()
         }
     }
 
@@ -690,9 +748,65 @@ private final class BookmarkButton: HoverButton {
     }
 }
 
+// MARK: - Extensions
+
+/// A pinned extension's toolbar button: its icon at the shared 16pt size, plus its badge.
+@MainActor
+final class ExtensionButton: HoverButton {
+    let context: WKWebExtensionContext
+    private let badge = makeLabel(size: 8, weight: .bold)
+
+    init(context: WKWebExtensionContext, target: AnyObject, action: Selector) {
+        self.context = context
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
+        imagePosition = .imageOnly
+        imageScaling = .scaleNone
+        toolTip = context.webExtension.displayName
+        badge.textColor = .white
+        badge.drawsBackground = true
+        badge.backgroundColor = .systemGray
+        badge.alignment = .center
+        badge.wantsLayer = true
+        badge.layer?.cornerRadius = 4
+        badge.layer?.masksToBounds = true
+        badge.isHidden = true
+        addSubview(badge)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: Look.metrics.button, height: Look.metrics.button) }
+
+    override func layout() {
+        super.layout()
+        let w = min(max(badge.intrinsicContentSize.width + 4, 12), bounds.width)
+        badge.frame = NSRect(x: bounds.width - w, y: 1, width: w, height: 11)
+    }
+
+    static func icon(for context: WKWebExtensionContext, tab: Tab?) -> NSImage {
+        let size = NSSize(width: 32, height: 32)   // ask for 2x, then fit to 16pt
+        let source = context.action(for: tab)?.icon(for: size)
+            ?? context.webExtension.actionIcon(for: size) ?? context.webExtension.icon(for: size)
+        return Icons.fit(source) ?? Icons.symbol("puzzlepiece.extension")
+    }
+
+    func refresh(for tab: Tab?) {
+        let action = context.action(for: tab)
+        image = Self.icon(for: context, tab: tab)
+        let text = action?.badgeText ?? ""
+        badge.stringValue = text
+        badge.isHidden = text.isEmpty
+        if let label = action?.label, !label.isEmpty { toolTip = label }
+        alphaValue = (action?.isEnabled ?? true) ? 1 : 0.5
+        needsLayout = true
+    }
+}
+
 // MARK: - Page card
 
-/// Holds the page. With "Page fills the window" off it's a rounded card inset from the edges, like Pebble.
+/// Holds the page, edge to edge under the chrome.
 @MainActor
 final class CardView: NSView {
     let progress = ProgressLine()
@@ -716,8 +830,6 @@ final class CardView: NSView {
         addSubview(view, positioned: .below, relativeTo: progress)
     }
 
-    var flush = false { didSet { needsDisplay = true } }
-
     override func layout() {
         page?.frame = bounds
         progress.frame = NSRect(x: 0, y: bounds.height - 2, width: bounds.width, height: 2)
@@ -725,10 +837,7 @@ final class CardView: NSView {
 
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
-        layer?.cornerRadius = flush ? 0 : Look.metrics.radius
         layer?.backgroundColor = Look.raised.cgColor
-        layer?.borderWidth = flush ? 0 : 0.5
-        layer?.borderColor = Look.divider.cgColor
     }
 }
 
@@ -764,7 +873,6 @@ final class NewTabView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         search.onSubmit = { [weak self] text in self?.onSubmit?(text) }
-        search.onFocusChange = { [weak self] _ in self?.animateLayout() }
         addTile.onClick = { [weak self] in self?.addShortcut() }
         addSubview(search)
         addSubview(addTile)
@@ -823,22 +931,12 @@ final class NewTabView: NSView {
         if let window { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
     }
 
-    private func animateLayout() {
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
-            ctx.allowsImplicitAnimation = true
-            needsLayout = true
-            layoutSubtreeIfNeeded()
-        }
-    }
-
     override func layout() {
         let w = bounds.width
         let rest = max(48, bounds.height * 0.22)
-        // Focused, the box lifts and widens a little; it settles back when you click away.
-        let focused = search.isEditing
-        let searchWidth = min(focused ? 620 : 580, w - 48)
-        search.frame = NSRect(x: (w - searchWidth) / 2, y: focused ? rest - 16 : rest, width: searchWidth, height: 48)
+        // Same size and place focused or not; focus only changes the border.
+        let searchWidth = min(580, w - 48)
+        search.frame = NSRect(x: (w - searchWidth) / 2, y: rest, width: searchWidth, height: 48)
         let tileW: CGFloat = 104, tileH: CGFloat = 100, gap: CGFloat = 12
         let all = tiles + (addTile.isHidden ? [] : [addTile])
         let perRow = max(1, min(5, Int((w - 48 + gap) / (tileW + gap))))
@@ -930,9 +1028,6 @@ private final class SearchPill: NSView, NSTextFieldDelegate {
         layer?.backgroundColor = (isEditing ? Look.raised : Look.field).cgColor
         layer?.borderWidth = isEditing ? 1.5 : 0
         layer?.borderColor = Look.accent.cgColor
-        layer?.shadowOpacity = isEditing ? 0.15 : 0
-        layer?.shadowRadius = 10
-        layer?.shadowOffset = NSSize(width: 0, height: -3)
         icon.contentTintColor = Look.fgSecondary
         field.textColor = Look.fg
     }

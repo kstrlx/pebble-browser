@@ -93,7 +93,7 @@ final class Tab: NSObject {
                 MainActor.assumeIsolated {
                     guard let self, let u = wv.url else { return }
                     self.url = u
-                    self.browser?.tabDidChange(self, .url)
+                    self.browser?.tabDidChange(self, .URL)
                 }
             },
             webView.observe(\.isLoading) { [weak self] _, _ in
@@ -219,5 +219,47 @@ extension Tab: WKUIDelegate {
     private func present(_ alert: NSAlert, _ done: @escaping (NSApplication.ModalResponse) -> Void) {
         if let window = browser?.window { alert.beginSheetModal(for: window, completionHandler: done) }
         else { done(alert.runModal()) }
+    }
+}
+
+// MARK: - Web extension tab
+
+extension Tab: WKWebExtensionTab {
+    func window(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? { browser }
+    func indexInWindow(for context: WKWebExtensionContext) -> Int { browser?.tabs.firstIndex(of: self) ?? 0 }
+    func webView(for context: WKWebExtensionContext) -> WKWebView? { webView }
+    func title(for context: WKWebExtensionContext) -> String? { title }
+    func url(for context: WKWebExtensionContext) -> URL? { currentURL }
+    func isLoadingComplete(for context: WKWebExtensionContext) -> Bool { !(webView?.isLoading ?? false) }
+    func isSelected(for context: WKWebExtensionContext) -> Bool { browser?.activeTab === self }
+
+    func loadURL(_ url: URL, for context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        browser?.navigate(self, to: url)
+        completionHandler(nil)
+    }
+
+    func reload(fromOrigin: Bool, for context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        if fromOrigin { webView?.reloadFromOrigin() } else { webView?.reload() }
+        completionHandler(nil)
+    }
+
+    func goBack(for context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        webView?.goBack()
+        completionHandler(nil)
+    }
+
+    func goForward(for context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        webView?.goForward()
+        completionHandler(nil)
+    }
+
+    func activate(for context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        browser?.select(self)
+        completionHandler(nil)
+    }
+
+    func close(for context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        browser?.close(self)
+        completionHandler(nil)
     }
 }

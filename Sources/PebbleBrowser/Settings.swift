@@ -49,12 +49,15 @@ struct Settings: Codable, Equatable {
     var hideDisabledNav = false
     var showHomeButton = false
     var showBookmarksBar = true
+    /// Extensions pinned off the toolbar (still in the puzzle-piece menu).
+    var hiddenExtensions: [String] = []
+    /// Installed extensions that are switched off and not loaded.
+    var disabledExtensions: [String] = []
     var bookmarksOnNewTab = true
 
     // Window
     var corners: Corners = .medium
     var density: Density = .normal
-    var flushPage = false
     var windowButtons: WindowButtons = .macOS
     var windowButtonsOnRight = false
 

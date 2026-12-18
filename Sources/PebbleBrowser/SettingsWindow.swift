@@ -48,7 +48,7 @@ final class SettingsRouter: ObservableObject {
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general = "General", bookmarks = "Bookmarks", performance = "Performance", privacy = "Privacy"
     case appearance = "Appearance", tabs = "Tabs", toolbar = "Toolbar", window = "Window"
-    case advanced = "Advanced", backup = "Backup"
+    case extensions = "Extensions", advanced = "Advanced", backup = "Backup"
     var id: String { rawValue }
 
     var symbol: String {
@@ -61,6 +61,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .bookmarks: "bookmark.fill"
         case .performance: "gauge.with.dots.needle.67percent"
         case .privacy: "hand.raised.fill"
+        case .extensions: "puzzlepiece.extension.fill"
         case .advanced: "wrench.and.screwdriver.fill"
         case .backup: "arrow.down.doc.fill"
         }
@@ -76,7 +77,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .bookmarks: .indigo
         case .performance: .teal
         case .privacy: .blue
-        case .advanced: .pink
+        case .extensions: .pink
+        case .advanced: .gray
         case .backup: .green
         }
     }
@@ -107,7 +109,7 @@ private struct SettingsRoot: View {
                     ForEach([SettingsPage.appearance, .tabs, .toolbar, .window]) { row($0) }
                 }
                 SwiftUI.Section("More") {
-                    ForEach([SettingsPage.advanced, .backup]) { row($0) }
+                    ForEach([SettingsPage.extensions, .advanced, .backup]) { row($0) }
                 }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 210, max: 240)
@@ -149,6 +151,7 @@ private struct SettingsRoot: View {
         case .bookmarks: BookmarksPage()
         case .performance: PerformancePage()
         case .privacy: PrivacyPage()
+        case .extensions: ExtensionsPage()
         case .advanced: AdvancedPage()
         case .backup: BackupPage()
         }
@@ -508,8 +511,6 @@ private struct WindowPage: View {
             Row(label: "Spacing") {
                 Segments(value: $store.settings.density, options: [("Compact", .compact), ("Normal", .normal), ("Roomy", .roomy)])
             }
-            SwitchRow(label: "Page fills the window edge to edge", detail: "Off shows the page as a rounded card.",
-                      isOn: $store.settings.flushPage)
         }
         Card(title: "Window buttons") {
             Row(label: "Style") {
@@ -626,6 +627,55 @@ private struct PrivacyPage: View {
                                                             modifiedSince: .distantPast) {
                         message = "Cookies and website data cleared."
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Installed extensions with on/off switches, and a small catalog to install from.
+private struct ExtensionsPage: View {
+    @ObservedObject private var host = ExtensionHost.shared
+
+    var body: some View {
+        Card(title: "Installed", footer: host.message.isEmpty
+             ? "Switched-off extensions don't load and use no memory. The toolbar's puzzle piece shows only while one is on."
+             : host.message) {
+            if host.installed.isEmpty { Text("No extensions installed yet.").foregroundStyle(.secondary) }
+            ForEach(host.installed) { item in
+                HStack(spacing: 10) {
+                    Image(systemName: "puzzlepiece.extension.fill").foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.name).lineLimit(1)
+                        if !item.version.isEmpty { Text("Version \(item.version)").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Spacer(minLength: 8)
+                    Button("Remove") { host.remove(item.id) }.buttonStyle(.borderless)
+                    Toggle("", isOn: Binding(get: { item.enabled }, set: { host.setEnabled(item.id, $0) }))
+                        .toggleStyle(.switch).labelsHidden().controlSize(.small)
+                }
+            }
+        }
+        Card(title: "Get extensions", footer: "Downloads the Safari build from the extension's official GitHub releases. Installed extensions get every permission they ask for.") {
+            ForEach(ExtensionHost.catalog) { item in
+                let isInstalled = host.installed.contains { $0.id == item.id }
+                HStack(spacing: 10) {
+                    Image(systemName: "shield.lefthalf.filled").foregroundStyle(.red).frame(width: 22)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.name)
+                        Text(item.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    if host.busy.contains(item.id) { ProgressView().controlSize(.small) }
+                    else { Button(isInstalled ? "Update" : "Install") { host.install(item) } }
+                }
+            }
+            Row(label: "Install from a folder", detail: "An unpacked Safari web extension with a manifest.json.") {
+                Button("Choose…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = false
+                    if panel.runModal() == .OK, let url = panel.url { host.installFolder(url) }
                 }
             }
         }

@@ -20,6 +20,9 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     private let forwardButton = ToolbarButton(symbol: "arrow.right", label: "Forward (⌘])")
     private let reloadButton = ToolbarButton(symbol: "arrow.clockwise", label: "Reload (⌘R)")
     private let homeButton = ToolbarButton(symbol: "house", label: "Home")
+    let extensions = ExtensionHost.shared
+    private var extensionButtons: [String: ExtensionButton] = [:]
+    private let extensionsButton = ToolbarButton(symbol: "puzzlepiece.extension", label: "Extensions")
     private let menuButton = ToolbarButton(symbol: "line.3.horizontal", label: "Menu")
     private let lookButton = ToolbarButton(symbol: "paintpalette", label: "Pebble Look")
     private var addressBar: AddressBar { chrome.address }
@@ -46,9 +49,11 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         if !window.setFrameUsingName("PebbleBrowserMain") { window.center() }
         window.setFrameAutosaveName("PebbleBrowserMain")
         UserScripts.install(into: userContent)
+        extensions.browser = self
         wireUp()
         applySettings()
         memory = MemoryManager(browser: self)
+        extensions.controller.didOpenWindow(self)
 
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
@@ -72,6 +77,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.userContentController = userContent
+        config.webExtensionController = extensions.controller
         config.mediaTypesRequiringUserActionForPlayback = settings.blockAutoplay ? .all : []
         config.preferences.isElementFullscreenEnabled = true
         // Without a Safari version token some sites (Google included) serve fallback pages.
@@ -98,13 +104,13 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
             window?.standardWindowButton(kind)?.isHidden = !system
         }
         chrome.configure(s, bookmarksVisible: bookmarksBarWanted)
-        card.flush = s.flushPage
         homeButton.isHidden = !s.showHomeButton
         addressBar.centered = s.centerURL
         addressBar.restyle()
         tabViews.values.forEach { $0.removeFromSuperview() }
         tabViews.removeAll()
         rebuildTabStrip(animated: false)
+        setExtensionButtons()
         updateToolbar()
         root.autoHide = s.layout == .autoHide
         root.restyleAll()
@@ -127,6 +133,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         let index = fixedIndex.map { min($0, tabs.count) }
             ?? after.flatMap { tabs.firstIndex(of: $0) }.map { $0 + 1 } ?? tabs.count
         tabs.insert(tab, at: index)
+        extensions.controller.didOpenTab(tab)
         if select { self.select(tab) } else { rebuildTabStrip() }
         scheduleSave()
     }
@@ -138,6 +145,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         activeTab = tab
         tab.lastActive = Date()
         showActiveTab()
+        extensions.controller.didActivateTab(tab, previousActiveTab: previous)
         memory.enforceCap()
         scheduleSave()
     }
@@ -184,6 +192,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         let wasActive = tab === activeTab
         tabs.remove(at: index)
         tab.unload()
+        extensions.controller.didCloseTab(tab, windowIsClosing: false)
         if tabs.isEmpty { activeTab = nil; window?.performClose(nil); return }
         if wasActive {
             activeTab = nil
@@ -200,14 +209,16 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         guard target != old else { return }
         tabs.remove(at: old)
         tabs.insert(tab, at: target)
+        extensions.controller.didMoveTab(tab, from: old, in: self)
         rebuildTabStrip()
         scheduleSave()
     }
 
-    func tabDidChange(_ tab: Tab, _ changes: TabChange) {
+    func tabDidChange(_ tab: Tab, _ changes: WKWebExtension.TabChangedProperties) {
         rebuildTabStrip()
         if tab === activeTab { updateToolbar() }
-        if changes.contains(.url) || changes.contains(.title) { scheduleSave() }
+        if !changes.isEmpty { extensions.controller.didChangeTabProperties(changes, for: tab) }
+        if changes.contains(.URL) || changes.contains(.title) { scheduleSave() }
     }
 
     func tabProgressChanged(_ tab: Tab) {
@@ -259,6 +270,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
             for saved in session.tabs {
                 let tab = Tab(browser: self, url: saved.url.flatMap(URL.init(string:)), title: saved.title, state: saved.state)
                 tabs.append(tab)
+                extensions.controller.didOpenTab(tab)
                     }
             // Only the active tab loads now; the rest load when clicked.
             select(tabs[min(max(session.active, 0), tabs.count - 1)])
@@ -286,8 +298,10 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         saveSession()
         suggestions.hide()
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+        extensions.controller.didCloseWindow(self)
     }
 
+    func windowDidBecomeKey(_ notification: Notification) { extensions.controller.didFocusWindow(self) }
     func windowDidEnterFullScreen(_ notification: Notification) { chrome.fullScreen = true }
     func windowDidExitFullScreen(_ notification: Notification) { chrome.fullScreen = false }
     func windowDidResize(_ notification: Notification) { suggestions.hide() }
@@ -298,11 +312,12 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         chrome.navButtons = [backButton, forwardButton, reloadButton, homeButton]
         for (button, action) in [(backButton, #selector(goBack(_:))), (forwardButton, #selector(goForward(_:))),
                                  (reloadButton, #selector(reloadPage(_:))), (homeButton, #selector(goHome(_:))),
-                                 (menuButton, #selector(showMenu(_:))), (lookButton, #selector(showLook(_:)))] {
+                                 (menuButton, #selector(showMenu(_:))), (lookButton, #selector(showLook(_:))),
+                                 (extensionsButton, #selector(showExtensionsMenu(_:)))] {
             button.target = self
             button.action = action
         }
-        chrome.endButtons = [lookButton, menuButton]
+        chrome.endButtons = [extensionsButton, lookButton, menuButton]
         chrome.tabStrip.newTabButton.target = self
         chrome.tabStrip.newTabButton.action = #selector(newTab(_:))
         address.delegate = self
@@ -370,6 +385,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         let starred = Bookmarks.shared.contains(url)
         addressBar.star.setSymbol(starred ? "star.fill" : "star", tint: starred ? Look.accent : Look.fgSecondary)
         addressBar.star.toolTip = starred ? "Remove Bookmark" : "Bookmark This Page (⌘D)"
+        refreshExtensionButtons()
     }
 
     // MARK: Auto-hide
@@ -464,6 +480,83 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
         navigate(tab, to: url)
         if let webView = tab.webView { window?.makeFirstResponder(webView) }
         updateToolbar()
+    }
+
+    // MARK: Extensions
+
+    /// Shows pinned extensions in the toolbar. All extensions are in the puzzle-piece menu.
+    func setExtensionButtons() {
+        let hidden = Set(settings.hiddenExtensions)
+        extensionButtons.removeAll()
+        var pinned: [NSView] = []
+        for context in extensions.contexts where !hidden.contains(context.uniqueIdentifier) {
+            let button = ExtensionButton(context: context, target: self, action: #selector(extensionClicked(_:)))
+            button.menuProvider = { [weak self] in self?.extensionMenu(for: context) }
+            pinned.append(button)
+            extensionButtons[context.uniqueIdentifier] = button
+        }
+        chrome.pinned = pinned
+        // The puzzle piece only shows while at least one extension is enabled.
+        extensionsButton.isHidden = extensions.contexts.isEmpty
+        chrome.needsLayout = true
+        refreshExtensionButtons()
+    }
+
+    func refreshExtensionButtons() {
+        for button in extensionButtons.values { button.refresh(for: activeTab) }
+    }
+
+    /// Where an extension's popup opens: its pinned button, or the puzzle piece.
+    func button(for context: WKWebExtensionContext) -> NSButton? {
+        extensionButtons[context.uniqueIdentifier] ?? extensionsButton
+    }
+
+    @objc private func extensionClicked(_ sender: ExtensionButton) {
+        sender.context.performAction(for: activeTab)
+    }
+
+    @objc private func showExtensionsMenu(_ sender: NSButton) {
+        let menu = NSMenu()
+        let hidden = Set(settings.hiddenExtensions)
+        if extensions.contexts.isEmpty {
+            let none = NSMenuItem(title: "No extensions installed", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        }
+        for context in extensions.contexts {
+            let name = context.webExtension.displayName ?? context.uniqueIdentifier
+            let item = ClosureMenuItem(title: name, image: ExtensionButton.icon(for: context, tab: activeTab)) { [weak self] in
+                context.performAction(for: self?.activeTab)
+            }
+            item.submenu = extensionMenu(for: context)
+            item.state = hidden.contains(context.uniqueIdentifier) ? .off : .on
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem(title: "Manage Extensions…", image: Icons.symbol("gearshape")) {
+            SettingsWindow.show(.extensions)
+        })
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    private func extensionMenu(for context: WKWebExtensionContext) -> NSMenu {
+        let menu = NSMenu()
+        let id = context.uniqueIdentifier
+        let pinned = !settings.hiddenExtensions.contains(id)
+        menu.addItem(ClosureMenuItem(title: "Open") { [weak self] in context.performAction(for: self?.activeTab) })
+        menu.addItem(ClosureMenuItem(title: pinned ? "Unpin from Toolbar" : "Pin to Toolbar",
+                                     image: Icons.symbol(pinned ? "pin.slash" : "pin")) {
+            if pinned { SettingsStore.shared.settings.hiddenExtensions.append(id) }
+            else { SettingsStore.shared.settings.hiddenExtensions.removeAll { $0 == id } }
+        })
+        if let options = context.optionsPageURL {
+            menu.addItem(ClosureMenuItem(title: "Options") { [weak self] in self?.openTab(url: options) })
+        }
+        if let action = context.action(for: activeTab), !action.menuItems.isEmpty {
+            menu.addItem(.separator())
+            action.menuItems.forEach { menu.addItem($0) }
+        }
+        return menu
     }
 
     // MARK: Actions (also reached from the menu bar through the responder chain)
@@ -564,10 +657,23 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     }
 }
 
-/// What changed on a tab, so the window only redraws what it must.
-struct TabChange: OptionSet {
-    let rawValue: Int
-    static let title = TabChange(rawValue: 1)
-    static let url = TabChange(rawValue: 2)
-    static let loading = TabChange(rawValue: 4)
+// MARK: - Extension window
+
+extension Browser: WKWebExtensionWindow {
+    func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] { tabs }
+    func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? { activeTab }
+    func windowType(for context: WKWebExtensionContext) -> WKWebExtension.WindowType { .normal }
+    func windowState(for context: WKWebExtensionContext) -> WKWebExtension.WindowState {
+        guard let window else { return .normal }
+        if window.isMiniaturized { return .minimized }
+        if window.styleMask.contains(.fullScreen) { return .fullscreen }
+        return window.isZoomed ? .maximized : .normal
+    }
+    func isPrivate(for context: WKWebExtensionContext) -> Bool { false }
+    func frame(for context: WKWebExtensionContext) -> CGRect { window?.frame ?? .zero }
+    func screenFrame(for context: WKWebExtensionContext) -> CGRect { window?.screen?.frame ?? .zero }
+    func focus(for context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        window?.makeKeyAndOrderFront(nil)
+        completionHandler(nil)
+    }
 }
