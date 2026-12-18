@@ -19,6 +19,8 @@
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>PebbleBrowser</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.pebble.browser</string>
 	<key>CFBundleName</key>

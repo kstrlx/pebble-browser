@@ -32,7 +32,8 @@ final class ExtensionHost: NSObject, ObservableObject, WKWebExtensionControllerD
     ]
 
     let controller = WKWebExtensionController(configuration: .default())
-    weak var browser: Browser?
+    /// The window extension actions and popups use.
+    var browser: Browser? { Browser.focused }
     /// Loaded (enabled) extensions.
     private(set) var contexts: [WKWebExtensionContext] = []
     @Published private(set) var installed: [Installed] = []
@@ -54,7 +55,7 @@ final class ExtensionHost: NSObject, ObservableObject, WKWebExtensionControllerD
     func loadAll() async {
         scan()
         for item in installed where item.enabled { await load(item.id) }
-        browser?.setExtensionButtons()
+        Browser.all.forEach { $0.setExtensionButtons() }
     }
 
     private func scan() {
@@ -105,7 +106,7 @@ final class ExtensionHost: NSObject, ObservableObject, WKWebExtensionControllerD
         if let i = installed.firstIndex(where: { $0.id == id }) { installed[i].enabled = on }
         Task {
             if on { await load(id) } else { unload(id) }
-            browser?.setExtensionButtons()
+            Browser.all.forEach { $0.setExtensionButtons() }
         }
     }
 
@@ -115,7 +116,7 @@ final class ExtensionHost: NSObject, ObservableObject, WKWebExtensionControllerD
         try? FileManager.default.trashItem(at: Self.folder.appendingPathComponent(id), resultingItemURL: nil)
         SettingsStore.shared.settings.disabledExtensions.removeAll { $0 == id }
         scan()
-        browser?.setExtensionButtons()
+        Browser.all.forEach { $0.setExtensionButtons() }
     }
 
     /// Downloads the latest Safari build from the item's GitHub releases and installs it (or updates it).
@@ -165,7 +166,7 @@ final class ExtensionHost: NSObject, ObservableObject, WKWebExtensionControllerD
         if copy { try FileManager.default.copyItem(at: source, to: dest) } else { try FileManager.default.moveItem(at: source, to: dest) }
         SettingsStore.shared.settings.disabledExtensions.removeAll { $0 == id }
         scan()
-        Task { await load(id); browser?.setExtensionButtons() }
+        Task { await load(id); Browser.all.forEach { $0.setExtensionButtons() } }
     }
 
     private static func manifestFolder(in dir: URL) -> URL? {
@@ -183,7 +184,7 @@ final class ExtensionHost: NSObject, ObservableObject, WKWebExtensionControllerD
 
     func webExtensionController(_ controller: WKWebExtensionController,
                                 openWindowsFor extensionContext: WKWebExtensionContext) -> [any WKWebExtensionWindow] {
-        browser.map { [$0] } ?? []
+        Browser.all
     }
 
     func webExtensionController(_ controller: WKWebExtensionController,
@@ -253,6 +254,6 @@ final class ExtensionHost: NSObject, ObservableObject, WKWebExtensionControllerD
 
     func webExtensionController(_ controller: WKWebExtensionController, didUpdate action: WKWebExtension.Action,
                                 forExtensionContext context: WKWebExtensionContext) {
-        browser?.refreshExtensionButtons()
+        Browser.all.forEach { $0.refreshExtensionButtons() }
     }
 }

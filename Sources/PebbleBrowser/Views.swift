@@ -195,6 +195,28 @@ final class TabStripView: NSView {
     var joinsBelow = true
     /// One divider per gap between tabs. Ones touching a selected or hovered tab fade out.
     private var dividers: [ColorView] = []
+    /// Set while closing tabs with the mouse; cleared when the mouse leaves the strip.
+    private var frozenWidth: CGFloat?
+
+    func freezeWidths() { frozenWidth = tabViews.first?.frame.width }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                                       owner: self))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard frozenWidth != nil else { return }
+        frozenWidth = nil
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.allowsImplicitAnimation = true
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+        }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -277,6 +299,7 @@ final class TabStripView: NSView {
         var width = (available - spacing * (count - 1)) / count
         if !fill { width = min(width, 240) }
         width = max(floor(width), 40)
+        if let frozenWidth { width = min(width, frozenWidth) }
 
         let tabHeight: CGFloat
         let tabY: CGFloat
@@ -313,9 +336,14 @@ final class TabStripView: NSView {
 /// One tab. Its look depends on the Tab style setting.
 @MainActor
 final class TabView: NSView {
+    enum Audio { case none, playing, muted }
     private weak var browser: Browser?
     private weak var tab: Tab?
     private let icon = NSImageView()
+    private let spinner = SpinnerView()
+    private let audioButton = HoverButton()
+    private var audio: Audio = .none
+    private var loading = false
     private let label = makeLabel()
     private let closeButton = HoverButton()
     private(set) var isSelected = false
@@ -345,14 +373,32 @@ final class TabView: NSView {
         closeButton.target = self
         closeButton.action = #selector(closeClicked)
         closeButton.toolTip = "Close Tab (⌘W)"
-        [icon, label, closeButton].forEach(addSubview)
+        audioButton.imageScaling = .scaleNone
+        audioButton.cornerRadius = 9
+        audioButton.target = self
+        audioButton.action = #selector(audioClicked)
+        [icon, spinner, label, audioButton, closeButton].forEach(addSubview)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override var isFlipped: Bool { true }
 
-    func configure(title: String, icon image: NSImage?, selected: Bool, loaded: Bool, loading: Bool, settings s: Settings) {
+    func configure(title: String, icon image: NSImage?, selected: Bool, loaded: Bool, loading: Bool, audio: Audio,
+                   settings s: Settings) {
+        self.loading = loading
+        self.audio = audio
+        spinner.isAnimating = loading
+        switch audio {
+        case .none: break
+        case .playing:
+            audioButton.image = Icons.symbol("speaker.wave.2.fill", pointSize: 10)
+            audioButton.toolTip = "Mute Tab"
+        case .muted:
+            audioButton.image = Icons.symbol("speaker.slash.fill", pointSize: 10)
+            audioButton.toolTip = "Unmute Tab"
+        }
+        audioButton.contentTintColor = audio == .muted ? Look.fgSecondary : Look.accent
         isSelected = selected
         style = s.tabStyle
         centerTitle = s.centerTabs
@@ -362,10 +408,7 @@ final class TabView: NSView {
         label.font = .systemFont(ofSize: 12.5, weight: selected ? .medium : .regular)
         label.textColor = selected ? Look.fg : (loaded ? Look.fgSecondary : Look.fgTertiary)
         toolTip = title
-        if loading {
-            icon.image = Icons.symbol("circle.dotted", pointSize: 13)
-            icon.contentTintColor = Look.accent
-        } else if let image {
+        if let image {
             icon.image = Icons.fit(image)
             icon.contentTintColor = nil
         } else {
@@ -386,6 +429,14 @@ final class TabView: NSView {
         closeButton.isHidden = !showClose || (narrow && !isSelected)
         closeButton.frame = NSRect(x: w - 7 - closeSide, y: (h - closeSide) / 2, width: closeSide, height: closeSide)
 
+        audioButton.isHidden = audio == .none || narrow
+        spinner.isHidden = true
+        defer {
+            // While loading, a spinner takes the icon's place.
+            spinner.frame = icon.frame
+            spinner.isHidden = !loading || icon.isHidden
+            if loading { icon.isHidden = true }
+        }
         if narrow {
             label.isHidden = true
             icon.isHidden = false
@@ -405,7 +456,11 @@ final class TabView: NSView {
         icon.frame = NSRect(x: pad, y: (h - iconSide) / 2, width: iconSide, height: iconSide)
         let left = icon.frame.maxX + 7
         // Space for the close button is always kept, so titles don't jump when it appears.
-        let right = (closeOnHover && !hovering) ? w - pad : closeButton.frame.minX - 4
+        var right = (closeOnHover && !hovering) ? w - pad : closeButton.frame.minX - 4
+        if !audioButton.isHidden {
+            audioButton.frame = NSRect(x: right - 18, y: (h - 18) / 2, width: 18, height: 18)
+            right = audioButton.frame.minX - 3
+        }
         let lh = ceil(label.intrinsicContentSize.height)
         label.frame = NSRect(x: left, y: floor((h - lh) / 2), width: max(0, right - left), height: lh)
     }
@@ -498,8 +553,65 @@ final class TabView: NSView {
         return browser.tabMenu(for: tab)
     }
 
+    @objc private func audioClicked() { tab?.toggleMute() }
+
     @objc private func closeClicked() {
+        // Keep tab widths until the mouse leaves the strip, so the next × lands under the cursor.
+        (superview as? TabStripView)?.freezeWidths()
         if let browser, let tab { browser.close(tab) }
+    }
+}
+
+/// A small spinning arc in the accent colour, shown on loading tabs.
+@MainActor
+final class SpinnerView: NSView {
+    private let arc = CAShapeLayer()
+    var isAnimating = false {
+        didSet {
+            guard isAnimating != oldValue else { return }
+            if isAnimating { start() } else { arc.removeAnimation(forKey: "spin") }
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        arc.fillColor = nil
+        arc.lineWidth = 2
+        arc.lineCap = .round
+        layer?.addSublayer(arc)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layout() {
+        super.layout()
+        let side = min(bounds.width, bounds.height) - 3
+        let rect = NSRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
+        arc.frame = bounds
+        arc.path = CGPath(ellipseIn: rect, transform: nil)
+        arc.strokeStart = 0
+        arc.strokeEnd = 0.7
+        if isAnimating { start() }
+    }
+
+    override func viewDidMoveToWindow() { if isAnimating { start() } }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance { arc.strokeColor = Look.accent.cgColor }
+    }
+    override var wantsUpdateLayer: Bool { true }
+
+    private func start() {
+        arc.removeAnimation(forKey: "spin")
+        arc.bounds = bounds
+        arc.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+        spin.fromValue = 0
+        spin.toValue = -2 * Double.pi
+        spin.duration = 0.8
+        spin.repeatCount = .infinity
+        arc.add(spin, forKey: "spin")
     }
 }
 
@@ -810,6 +922,8 @@ final class ExtensionButton: HoverButton {
 @MainActor
 final class CardView: NSView {
     let progress = ProgressLine()
+    private let linkStatus = LinkStatus()
+    private var linkHide: DispatchWorkItem?
     private(set) var page: NSView?
 
     override init(frame: NSRect) {
@@ -817,6 +931,23 @@ final class CardView: NSView {
         wantsLayer = true
         layer?.masksToBounds = true
         addSubview(progress)
+        addSubview(linkStatus)
+        linkStatus.isHidden = true
+    }
+
+    /// Shows the address of the link under the mouse in the bottom-left corner.
+    func showLink(_ link: String) {
+        linkHide?.cancel()
+        if link.isEmpty {
+            // A short delay stops it flickering while moving between links.
+            let work = DispatchWorkItem { [weak self] in self?.linkStatus.isHidden = true }
+            linkHide = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+            return
+        }
+        linkStatus.text = link.removingPercentEncoding ?? link
+        linkStatus.isHidden = false
+        needsLayout = true
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -833,12 +964,47 @@ final class CardView: NSView {
     override func layout() {
         page?.frame = bounds
         progress.frame = NSRect(x: 0, y: bounds.height - 2, width: bounds.width, height: 2)
+        let size = linkStatus.fittingSize
+        let w = min(size.width, bounds.width * 0.6)
+        linkStatus.frame = NSRect(x: 0, y: 0, width: w, height: size.height)
     }
 
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         layer?.backgroundColor = Look.raised.cgColor
     }
+}
+
+/// The link-address bubble in the page's bottom-left corner.
+@MainActor
+private final class LinkStatus: NSView {
+    private let label = makeLabel(size: 12)
+    var text = "" { didSet { label.stringValue = text; label.lineBreakMode = .byTruncatingMiddle } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        addSubview(label)
+    }
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var fittingSize: NSSize {
+        NSSize(width: ceil(label.intrinsicContentSize.width) + 20, height: ceil(label.intrinsicContentSize.height) + 8)
+    }
+    override func layout() {
+        let lh = ceil(label.intrinsicContentSize.height)
+        label.frame = NSRect(x: 10, y: (bounds.height - lh) / 2, width: bounds.width - 20, height: lh)
+    }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.backgroundColor = Look.menu.cgColor
+        layer?.borderColor = Look.divider.cgColor
+        layer?.borderWidth = 1
+        layer?.cornerRadius = 6
+        layer?.maskedCorners = [.layerMaxXMaxYCorner]
+        label.textColor = Look.fgSecondary
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// Thin loading bar along the top of the page, in the accent colour.

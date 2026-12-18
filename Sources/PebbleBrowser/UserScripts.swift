@@ -7,8 +7,38 @@ import WebKit
 ///   and @noframes. Provides GM_addStyle, GM_getValue, GM_setValue, GM_deleteValue, GM_info and
 ///   unsafeWindow. Not provided: GM_xmlhttpRequest and other cross-site APIs.
 enum UserScripts {
+    /// Pebble's own helper in every frame. Tells the browser which link is under the mouse
+    /// (for the link preview) and whether media is playing (for the tab's speaker icon),
+    /// and lets the browser mute the frame. Messages go to the "pebble" handler.
+    static let pageHelper = """
+    (function(){
+    if(window.__pebble)return;window.__pebble=1;
+    var h=window.webkit&&webkit.messageHandlers&&webkit.messageHandlers.pebble;if(!h)return;
+    var id=Math.random().toString(36).slice(2),playing=false;
+    if(window===window.top){var last='';
+      document.addEventListener('mouseover',function(e){
+        var a=e.target&&e.target.closest?e.target.closest('a[href]'):null,u=a?a.href:'';
+        if(u.indexOf('javascript:')===0)u='';
+        if(u!==last){last=u;h.postMessage({t:'link',u:u});}
+      },true);
+      document.addEventListener('mouseleave',function(){if(last){last='';h.postMessage({t:'link',u:''});}});
+    }
+    function check(){
+      var p=false;
+      document.querySelectorAll('video,audio').forEach(function(m){
+        if(!m.paused&&!m.ended&&m.volume>0&&(!m.muted||window.__pebbleMuted))p=true;});
+      if(p!==playing){playing=p;h.postMessage({t:'media',p:p,f:id});}
+    }
+    ['play','playing','pause','ended','volumechange','emptied'].forEach(function(n){document.addEventListener(n,check,true);});
+    document.addEventListener('play',function(e){if(window.__pebbleMuted&&e.target)e.target.muted=true;},true);
+    window.__pebbleMute=function(m){window.__pebbleMuted=m;
+      document.querySelectorAll('video,audio').forEach(function(x){x.muted=m;});check();};
+    })();
+    """
+
     static func install(into controller: WKUserContentController) {
         controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source: pageHelper, injectionTime: .atDocumentStart, forMainFrameOnly: false))
 
         let cssFile = Settings.dir.appendingPathComponent("user.css")
         if let css = try? String(contentsOf: cssFile, encoding: .utf8), !css.isEmpty {

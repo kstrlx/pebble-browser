@@ -20,6 +20,7 @@ enum MainMenu {
         ]))
 
         main.addItem(submenu("File", [
+            item("New Window", #selector(Browser.newWindow(_:)), "n"),
             item("New Tab", #selector(Browser.newTab(_:)), "t"),
             item("Reopen Closed Tab", #selector(Browser.reopenClosedTab(_:)), "t", [.command, .shift]),
             item("Duplicate Tab", #selector(Browser.duplicateTab(_:))),

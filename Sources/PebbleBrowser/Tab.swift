@@ -11,8 +11,16 @@ final class Tab: NSObject {
     private(set) var title: String
     private var savedState: Any?
     var lastActive = Date()
+    private var lastCrash: Date?
+    /// The page in the web view is one of Pebble's error pages (kept out of history).
+    private var showingErrorPage = false
     var favicon: NSImage?
     private var observers: [NSKeyValueObservation] = []
+    /// Media is playing in some frame (from the page helper script).
+    private(set) var isPlayingMedia = false
+    /// Muted from the tab's speaker button. Stays muted across page loads.
+    private(set) var isMuted = false
+    private var mediaFrames: [String: WKFrameInfo] = [:]
 
     init(browser: Browser, url: URL?, title: String? = nil, state: Any? = nil) {
         self.browser = browser
@@ -68,6 +76,33 @@ final class Tab: NSObject {
         webView.uiDelegate = nil
         webView.removeFromSuperview()
         self.webView = nil
+        mediaFrames.removeAll()
+        isPlayingMedia = false
+    }
+
+    // MARK: Media
+
+    func mediaChanged(frame: String, playing: Bool, info: WKFrameInfo) {
+        mediaFrames[frame] = playing ? info : nil
+        let now = !mediaFrames.isEmpty
+        guard now != isPlayingMedia else { return }
+        isPlayingMedia = now
+        browser?.tabDidChange(self, .playingAudio)
+    }
+
+    func toggleMute() {
+        isMuted.toggle()
+        applyMute()
+        browser?.tabDidChange(self, .muted)
+    }
+
+    private func applyMute() {
+        guard let webView else { return }
+        let js = "window.__pebbleMute&&window.__pebbleMute(\(isMuted))"
+        webView.evaluateJavaScript(js)
+        for info in mediaFrames.values where !info.isMainFrame {
+            webView.evaluateJavaScript(js, in: info, in: .page) { _ in }
+        }
     }
 
     /// Back/forward state as Data, for saving the session.
@@ -143,6 +178,8 @@ extension Tab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let url = webView.url else { return }
+        if isMuted { applyMute() }
+        if showingErrorPage { showingErrorPage = false; return }
         History.shared.record(url, title: webView.title)
         guard SettingsStore.shared.settings.showFavicons else { return }
         Favicons.fetch(from: webView) { [weak self] image in
@@ -153,12 +190,40 @@ extension Tab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        mediaFrames.removeAll()
+        if isPlayingMedia { isPlayingMedia = false }
         favicon = Favicons.cached(for: webView.url)
         browser?.tabDidChange(self, [])
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        webView.reload()
+        // Reload once; if the page crashes again within a minute, show the crash page instead.
+        if let last = lastCrash, Date().timeIntervalSince(last) < 60, let url = webView.url ?? url {
+            showingErrorPage = true
+            ErrorPage.show(in: webView, url: url, kind: .crashed)
+        } else {
+            webView.reload()
+        }
+        lastCrash = Date()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        showError(error, in: webView)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        showError(error, in: webView)
+    }
+
+    private func showError(_ error: Error, in webView: WKWebView) {
+        let e = error as NSError
+        // Not failures: a navigation replaced by another, or turned into a download.
+        if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
+        if e.domain == "WebKitErrorDomain" && (e.code == 102 || e.code == 204) { return }
+        let failed = (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url ?? url
+        guard let failed else { return }
+        showingErrorPage = true
+        ErrorPage.show(in: webView, url: failed, kind: ErrorPage.Kind(e))
     }
 }
 

@@ -2,31 +2,43 @@ import AppKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var browser: Browser?
+    private var launched = false
     private var pendingURLs: [URL] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build()
-        let browser = Browser()
-        self.browser = browser
-        browser.showWindow(nil)
-        browser.restoreSession()
-        pendingURLs.forEach { browser.openTab(url: $0) }
+        AppIcon.applyToDock()
+        NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppIcon.applyToDock() }
+        }
+        // Reopen every window from last time, each with its tabs.
+        let sessions = SettingsStore.shared.settings.restoreSession ? Browser.savedSessions() : []
+        for session in sessions.isEmpty ? [nil] : sessions.map(Optional.some) {
+            let browser = Browser()
+            browser.showWindow(nil)
+            browser.restore(session)
+        }
+        pendingURLs.forEach { Browser.focused?.openTab(url: $0) }
         pendingURLs.removeAll()
-        Task { await browser.extensions.loadAll() }
+        launched = true
+        Task { await ExtensionHost.shared.loadAll() }
         Updater.shared.start()
         NSApp.activate()
     }
 
     // Lets Pebble Browser be picked as the default browser.
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let browser else { pendingURLs += urls; return }
+        guard launched else { pendingURLs += urls; return }
+        let browser = Browser.focused ?? Browser.openWindow(url: nil)
         urls.forEach { browser.openTab(url: $0) }
+        browser.window?.makeKeyAndOrderFront(nil)
     }
+
+    @objc func newWindow(_ sender: Any?) { Browser.openWindow(url: nil) }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
-        browser?.saveSession()
+        Browser.saveAll()
     }
 }

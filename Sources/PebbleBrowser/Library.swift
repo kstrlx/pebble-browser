@@ -47,6 +47,27 @@ final class History {
             """, [like, like, "%://" + text + "%", limit])
     }
 
+    /// The best inline completion for what's been typed: a visited site's domain starting
+    /// with it ("yo" -> "youtube.com"), or a visited address starting with it once there's a "/".
+    func completion(for typed: String) -> String? {
+        let text = typed.lowercased()
+        guard !text.isEmpty, !text.contains(" "), !text.contains("://") else { return nil }
+        let like = "%://" + text.replacingOccurrences(of: "%", with: "") + "%"
+        let likeWWW = "%://www." + text.replacingOccurrences(of: "%", with: "") + "%"
+        for entry in query("SELECT url, title, visits, last FROM visits WHERE url LIKE ? OR url LIKE ? ORDER BY visits DESC, last DESC LIMIT 50",
+                           [like, likeWWW]) {
+            guard let url = URL(string: entry.url), var host = url.host()?.lowercased() else { continue }
+            if host.hasPrefix("www.") && !text.hasPrefix("www.") { host.removeFirst(4) }
+            if !text.contains("/") {
+                if host.hasPrefix(text) { return typed + host.dropFirst(text.count) }
+            } else {
+                let full = host + url.path()
+                if full.lowercased().hasPrefix(text) { return typed + full.dropFirst(text.count) }
+            }
+        }
+        return nil
+    }
+
     func recent(limit: Int) -> [Entry] {
         query("SELECT url, title, visits, last FROM visits ORDER BY last DESC LIMIT ?", [limit])
     }

@@ -70,4 +70,4 @@ Extensions get every permission they ask for, so only install ones you trust.
 
 ## Features
 
-Tabs with site icons (drag to reorder, right-click for more, middle-click to close), address bar suggestions from history and your search engine, bookmarks bar and star (Cmd-D), History and Bookmarks menus, reopen closed tab (Cmd-Shift-T), find in page (Cmd-F, Cmd-G), loading bar, New Tab page with a search box and shortcuts you can add and remove (⋯ menu), downloads to ~/Downloads.
+Tabs with site icons (drag to reorder, right-click for more, middle-click to close), address bar suggestions from history and your search engine, bookmarks bar and star (Cmd-D), History and Bookmarks menus, reopen closed tab (Cmd-Shift-T), find in page (Cmd-F, Cmd-G), loading bar, New Tab page with a search box and shortcuts you can add and remove (⋯ menu), multiple windows (Cmd-N), inline address completion, link preview on hover, speaker icon and mute on tabs playing sound, error pages for offline and unreachable sites, downloads button and panel with Dock badge, bookmark star popover to rename or remove, tabs keep their width while you close them, swipe back/forward and pinch zoom.
