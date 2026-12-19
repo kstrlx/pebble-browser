@@ -62,6 +62,7 @@ final class Tab: NSObject {
     func load() -> WKWebView {
         if let webView { return webView }
         let webView = WKWebView(frame: .zero, configuration: browser!.webViewConfiguration())
+        webView.customUserAgent = Browser.userAgent
         attach(webView)
         webView.pageZoom = SiteZoom.level(for: url)
         if let state = savedState {
@@ -271,6 +272,7 @@ extension Tab: WKUIDelegate {
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let browser else { return nil }
         let newView = WKWebView(frame: .zero, configuration: configuration)
+        newView.customUserAgent = Browser.userAgent
         browser.adoptTab(Tab(browser: browser, adopting: newView), after: self)
         return newView
     }

@@ -512,14 +512,6 @@ private struct WindowPage: View {
                 Segments(value: $store.settings.density, options: [("Compact", .compact), ("Normal", .normal), ("Roomy", .roomy)])
             }
         }
-        Card(title: "Window buttons") {
-            Row(label: "Style") {
-                Segments(value: $store.settings.windowButtons, options: [("macOS", .macOS), ("GNOME", .gnome), ("System", .system)])
-            }
-            if store.settings.windowButtons != .system {
-                SwitchRow(label: "Put window buttons on the right", isOn: $store.settings.windowButtonsOnRight)
-            }
-        }
     }
 }
 

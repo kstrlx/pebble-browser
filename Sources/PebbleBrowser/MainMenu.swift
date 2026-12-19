@@ -140,6 +140,7 @@ private final class HistoryMenuFiller: NSObject, NSMenuDelegate {
         menu.addItem(MainMenu.item("Back", #selector(Browser.goBack(_:)), "["))
         menu.addItem(MainMenu.item("Forward", #selector(Browser.goForward(_:)), "]"))
         menu.addItem(MainMenu.item("Reopen Closed Tab", #selector(Browser.reopenClosedTab(_:)), "t", [.command, .shift]))
+        menu.addItem(MainMenu.item("Show All History", #selector(Browser.showHistory(_:)), "y"))
         menu.addItem(.separator())
         let header = NSMenuItem(title: "Recently Visited", action: nil, keyEquivalent: "")
         header.isEnabled = false

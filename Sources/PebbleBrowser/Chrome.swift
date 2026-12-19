@@ -34,6 +34,26 @@ final class ChromeView: NSView {
         }
     }
     private(set) var totalHeight: CGFloat = 90
+    private var buttonRow: CGFloat = 42
+
+    /// Centres the native close, minimise and full-screen buttons in the top row. AppKit puts them
+    /// in a 28-point title bar, so the title bar container is stretched to the row's height.
+    func alignSystemButtons() {
+        guard let window, !fullScreen, buttonsStyle == .system,
+              let close = window.standardWindowButton(.closeButton),
+              let titlebar = close.superview, let container = titlebar.superview else { return }
+        let h = max(buttonRow, 28)
+        if container.frame.height != h {
+            container.frame = NSRect(x: container.frame.minX, y: window.frame.height - h,
+                                     width: container.frame.width, height: h)
+            titlebar.frame = container.bounds
+        }
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let button = window.standardWindowButton(kind) else { continue }
+            let y = ((h - button.frame.height) / 2).rounded()
+            if button.frame.minY != y { button.setFrameOrigin(NSPoint(x: button.frame.minX, y: y)) }
+        }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -128,6 +148,13 @@ final class ChromeView: NSView {
             layoutToolbar(rect, addressWidth: min(max(rect.width * 0.3, 220), 440), tabsAfterAddress: true)
             y = h
         }
+
+        switch layoutMode {
+        case .standard, .autoHide: buttonRow = m.tabRow
+        case .tabsBelow: buttonRow = m.toolbarRow
+        case .oneRow: buttonRow = max(m.tabRow, m.toolbarRow)
+        }
+        alignSystemButtons()
 
         bookmarks.frame = NSRect(x: m.pad, y: y, width: w - 2 * m.pad, height: m.bookmarksRow)
         if bookmarksVisible { y += m.bookmarksRow }

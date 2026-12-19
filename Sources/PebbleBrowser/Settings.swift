@@ -58,7 +58,7 @@ struct Settings: Codable, Equatable {
     // Window
     var corners: Corners = .medium
     var density: Density = .normal
-    var windowButtons: WindowButtons = .macOS
+    var windowButtons: WindowButtons = .system
     var windowButtonsOnRight = false
 
     // General
@@ -218,7 +218,11 @@ struct Settings: Codable, Equatable {
     static var file: URL { dir.appendingPathComponent("settings.json") }
 
     static func load() -> Settings {
-        (try? Data(contentsOf: file)).flatMap(decode) ?? Settings()
+        var s = (try? Data(contentsOf: file)).flatMap(decode) ?? Settings()
+        // Windows always use the native macOS buttons now (Pebble draws its own only in full screen).
+        s.windowButtons = .system
+        s.windowButtonsOnRight = false
+        return s
     }
 
     /// Reads settings JSON. Missing or broken keys fall back to defaults, so old files and

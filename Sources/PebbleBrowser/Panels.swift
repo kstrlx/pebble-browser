@@ -120,3 +120,251 @@ enum ShortcutsSheet {
         }
     }
 }
+
+// MARK: - Main menu panel
+
+/// The ☰ button's panel, drawn in Pebble's own colours instead of a system menu.
+struct MenuPanel: View {
+    let browser: Browser
+    let close: () -> Void
+    @State private var zoom: Int
+
+    init(browser: Browser, close: @escaping () -> Void) {
+        self.browser = browser
+        self.close = close
+        _zoom = State(initialValue: browser.zoomPercent)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            row("New Tab", "plus.square.on.square", "⌘T") { browser.newTab(nil) }
+            row("New Window", "macwindow.badge.plus", "⌘N") { browser.newWindow(nil) }
+            row("New Private Window", "eye.slash", "⇧⌘N") { browser.newPrivateWindow(nil) }
+            divider
+            header("History")
+            row("Open History", "clock", "⌘Y") { HistoryWindow.show() }
+            row("Reopen Closed Tab", "arrow.uturn.backward", "⇧⌘T", disabled: browser.recentlyClosed.isEmpty) {
+                browser.reopenClosedTab(nil)
+            }
+            ForEach(browser.recentlyClosed.prefix(8), id: \.index) { closed in
+                pageRow(closed.title, url: closed.url) { browser.reopenClosed(at: closed.index) }
+            }
+            divider
+            row("Bookmarks", "bookmark") { SettingsWindow.show(.bookmarks) }
+            row(browser.settings.showBookmarksBar ? "Hide Bookmarks Bar" : "Show Bookmarks Bar", "menubar.rectangle", "⇧⌘B") {
+                browser.toggleBookmarksBar(nil)
+            }
+            row("Downloads", "arrow.down.circle") { NSWorkspace.shared.open(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]) }
+            divider
+            zoomRow
+            row("Find in Page…", "doc.text.magnifyingglass", "⌘F") { browser.findInPage(nil) }
+            row("Print…", "printer", "⌘P") { browser.printPage(nil) }
+            divider
+            row("Appearance", "paintpalette") { SettingsWindow.show(.appearance) }
+            row("Settings", "gearshape", "⌘,") { SettingsWindow.show(.general) }
+        }
+        .padding(6)
+        .frame(width: 280)
+        .background(Color(nsColor: Look.menu))
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Color(nsColor: Look.divider)).frame(height: 1).padding(.vertical, 5).padding(.horizontal, 6)
+    }
+
+    private func header(_ text: String) -> some View {
+        Text(text).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(nsColor: Look.fgSecondary))
+            .padding(.horizontal, 10).padding(.top, 2).padding(.bottom, 3)
+    }
+
+    private func row(_ title: String, _ symbol: String, _ keys: String = "", disabled: Bool = false,
+                     _ action: @escaping () -> Void) -> some View {
+        MenuPanelRow(disabled: disabled, action: { close(); action() }) {
+            Image(systemName: symbol).frame(width: 18).foregroundStyle(Color(nsColor: Look.fgSecondary))
+            Text(title)
+            Spacer(minLength: 8)
+            Text(keys).foregroundStyle(Color(nsColor: Look.fgTertiary))
+        }
+    }
+
+    private func pageRow(_ title: String, url: URL?, _ action: @escaping () -> Void) -> some View {
+        MenuPanelRow(disabled: false, action: { close(); action() }) {
+            Group {
+                if let icon = Icons.fit(Favicons.cached(for: url)) { Image(nsImage: icon) }
+                else { Image(systemName: "globe").foregroundStyle(Color(nsColor: Look.fgSecondary)) }
+            }
+            .frame(width: 18)
+            Text(title.isEmpty ? (url?.absoluteString ?? "Untitled") : title).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var zoomRow: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "plus.magnifyingglass").frame(width: 18).foregroundStyle(Color(nsColor: Look.fgSecondary))
+            Text("Zoom")
+            Spacer()
+            ZoomButton(symbol: "minus") { browser.zoomOut(nil); zoom = browser.zoomPercent }
+            Button { browser.zoomReset(nil); zoom = browser.zoomPercent } label: {
+                Text("\(zoom)%").monospacedDigit().frame(width: 46)
+            }
+            .buttonStyle(.plain)
+            .help("Reset zoom")
+            ZoomButton(symbol: "plus") { browser.zoomIn(nil); zoom = browser.zoomPercent }
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(Color(nsColor: Look.fg))
+        .padding(.horizontal, 10).frame(height: 30)
+    }
+}
+
+private struct MenuPanelRow<Content: View>: View {
+    let disabled: Bool
+    let action: () -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8, content: content)
+                .font(.system(size: 13))
+                .foregroundStyle(Color(nsColor: Look.fg))
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 6).fill(hovering && !disabled ? Color(nsColor: Look.hover) : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct ZoomButton: View {
+    let symbol: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 22)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: hovering ? Look.pressed : Look.hover)))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+// MARK: - History window
+
+/// ⌘Y: every page you've visited, searchable, with per-page delete.
+@MainActor
+enum HistoryWindow {
+    private static var window: NSWindow?
+
+    static func show() {
+        if let window { window.makeKeyAndOrderFront(nil); return }
+        let w = NSWindow(contentViewController: NSHostingController(rootView: HistoryList()))
+        w.title = "History"
+        w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        w.setContentSize(NSSize(width: 640, height: 620))
+        w.isReleasedWhenClosed = false
+        w.setFrameAutosaveName("PebbleHistory")
+        w.center()
+        window = w
+        w.makeKeyAndOrderFront(nil)
+    }
+}
+
+private struct HistoryList: View {
+    @State private var query = ""
+    @State private var entries: [History.Entry] = []
+    @State private var confirmClear = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                TextField("Search history", text: $query).textFieldStyle(.roundedBorder)
+                Button("Clear History…") { confirmClear = true }
+            }
+            .padding(12)
+            Divider()
+            List {
+                ForEach(groups, id: \.0) { day, items in
+                    Section(day) {
+                        ForEach(items, id: \.url) { entry in HistoryRow(entry: entry, onDelete: { delete(entry) }) }
+                    }
+                }
+            }
+            .overlay { if entries.isEmpty { Text(query.isEmpty ? "No history yet" : "No matches").foregroundStyle(.secondary) } }
+        }
+        .frame(minWidth: 420, minHeight: 300)
+        .onAppear(perform: reload)
+        .onChange(of: query) { reload() }
+        .confirmationDialog("Clear all history?", isPresented: $confirmClear) {
+            Button("Clear History", role: .destructive) { History.shared.clear(); reload() }
+        } message: { Text("This removes every page from your history. It can't be undone.") }
+    }
+
+    private var groups: [(String, [History.Entry])] {
+        let f = DateFormatter()
+        f.dateStyle = .full
+        f.doesRelativeDateFormatting = true
+        var out: [(String, [History.Entry])] = []
+        for entry in entries {
+            let day = f.string(from: entry.last)
+            if out.last?.0 == day { out[out.count - 1].1.append(entry) } else { out.append((day, [entry])) }
+        }
+        return out
+    }
+
+    private func reload() {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        entries = (q.isEmpty ? History.shared.recent(limit: 500) : History.shared.search(q, limit: 300))
+            .sorted { $0.last > $1.last }
+    }
+
+    private func delete(_ entry: History.Entry) {
+        History.shared.delete(entry.url)
+        entries.removeAll { $0.url == entry.url }
+    }
+}
+
+private struct HistoryRow: View {
+    let entry: History.Entry
+    let onDelete: () -> Void
+
+    var body: some View {
+        let url = URL(string: entry.url)
+        HStack(spacing: 10) {
+            Group {
+                if let icon = Icons.fit(Favicons.cached(for: url)) { Image(nsImage: icon) } else { Image(systemName: "globe") }
+            }
+            .frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(entry.title.isEmpty ? entry.url : entry.title).lineLimit(1)
+                Text(url?.host() ?? entry.url).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Text(entry.last, style: .time).font(.caption).foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard let url else { return }
+            let browser = Browser.focused ?? Browser.openWindow(url: nil)
+            browser.openTab(url: url)
+            browser.window?.makeKeyAndOrderFront(nil)
+        }
+        .contextMenu {
+            Button("Open in New Tab") { if let url { Browser.focused?.openTab(url: url) } }
+            Button("Copy Link") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(entry.url, forType: .string)
+            }
+            Divider()
+            Button("Delete from History", action: onDelete)
+        }
+    }
+}

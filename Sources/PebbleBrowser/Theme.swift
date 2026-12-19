@@ -36,6 +36,8 @@ enum Look {
     static let fieldHover = dynamicMix(\.field, \.fg, 0.05)
     static let fgSecondary = dynamicMix(\.fg, \.bg, 0.38)
     static let fgTertiary = dynamicMix(\.fg, \.bg, 0.6)
+    /// Titles of tabs that aren't selected: close to full contrast, a step below the selected tab.
+    static let fgTab = dynamicMix(\.fg, \.bg, 0.2)
     static let divider = dynamicMix(\.bg, \.fg, 0.14)
     /// Between tabs: stronger than other dividers so it reads clearly on every theme.
     static let tabDivider = dynamicMix(\.bg, \.fg, 0.32)

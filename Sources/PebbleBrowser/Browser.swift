@@ -5,6 +5,13 @@ import WebKit
 /// The browser window: chrome (tabs, toolbar, bookmarks, find) above a page card.
 @MainActor
 final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, WKScriptMessageHandler {
+    /// The full desktop Safari user agent every tab sends (Safari's version follows macOS 26 and later).
+    static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) " + safariToken
+    static let safariToken: String = {
+        let major = max(ProcessInfo.processInfo.operatingSystemVersion.majorVersion, 26)
+        return "Version/\(major).0 Safari/605.1.15"
+    }()
+
     /// Every open browser window, oldest first.
     private(set) static var all: [Browser] = []
     /// The browser window used last (for menu commands, links from other apps and extensions).
@@ -107,7 +114,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         config.mediaTypesRequiringUserActionForPlayback = settings.blockAutoplay ? .all : []
         config.preferences.isElementFullscreenEnabled = true
         // Without a Safari version token some sites (Google included) serve fallback pages.
-        config.applicationNameForUserAgent = "Version/26.0 Safari/605.1.15"
+        config.applicationNameForUserAgent = Browser.safariToken
         return config
     }
 
@@ -374,8 +381,14 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         ext?.didFocusWindow(self)
     }
     func windowDidEnterFullScreen(_ notification: Notification) { chrome.fullScreen = true }
-    func windowDidExitFullScreen(_ notification: Notification) { chrome.fullScreen = false }
-    func windowDidResize(_ notification: Notification) { suggestions.hide() }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        chrome.fullScreen = false
+        chrome.alignSystemButtons()
+    }
+    func windowDidResize(_ notification: Notification) {
+        suggestions.hide()
+        chrome.alignSystemButtons()
+    }
 
     // MARK: Layout
 
@@ -881,34 +894,29 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
     }
 
+    /// The ☰ panel: a themed popover in place of a system menu.
     @objc private func showMenu(_ sender: NSButton) {
-        let menu = NSMenu()
-        func add(_ title: String, _ symbol: String?, _ key: String = "", _ mods: NSEvent.ModifierFlags = .command,
-                 _ handler: @escaping () -> Void) {
-            let item = ClosureMenuItem(title: title, image: symbol.map { Icons.symbol($0) }, handler)
-            item.keyEquivalent = key
-            item.keyEquivalentModifierMask = mods
-            menu.addItem(item)
-        }
-        add("New Tab", "plus.square.on.square", "t") { [weak self] in self?.newTab(nil) }
-        add("Reopen Closed Tab", "arrow.uturn.backward", "t", [.command, .shift]) { [weak self] in self?.reopenClosedTab(nil) }
-        menu.addItem(.separator())
-        let history = NSMenuItem(title: "History", action: nil, keyEquivalent: "")
-        history.image = Icons.symbol("clock")
-        history.submenu = MainMenu.historyMenu()
-        menu.addItem(history)
-        add("Bookmarks", "bookmark") { SettingsWindow.show(.bookmarks) }
-        add(settings.showBookmarksBar ? "Hide Bookmarks Bar" : "Show Bookmarks Bar", "menubar.rectangle", "b", [.command, .shift]) {
-            [weak self] in self?.toggleBookmarksBar(nil)
-        }
-        menu.addItem(.separator())
-        add("Find in Page…", "doc.text.magnifyingglass", "f") { [weak self] in self?.findInPage(nil) }
-        let zoom = Int(((activeTab?.webView.map { Double($0.pageZoom) } ?? settings.defaultZoom) * 100).rounded())
-        add("Zoom \(zoom)% — Reset", "plus.magnifyingglass") { [weak self] in self?.zoomReset(nil) }
-        menu.addItem(.separator())
-        add("Settings", "gearshape", ",") { SettingsWindow.show(.general) }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = NSHostingController(rootView: MenuPanel(browser: self) { popover.performClose(nil) })
+        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
     }
+
+    var zoomPercent: Int { Int(((activeTab?.webView.map { Double($0.pageZoom) } ?? settings.defaultZoom) * 100).rounded()) }
+
+    /// Recently closed tabs, newest first. `index` is the position in the closed list for `reopenClosed(at:)`.
+    var recentlyClosed: [(index: Int, title: String, url: URL?)] {
+        closedTabs.enumerated().reversed().map { ($0.offset, $0.element.title, $0.element.url) }
+    }
+
+    func reopenClosed(at index: Int) {
+        guard closedTabs.indices.contains(index) else { return }
+        let closed = closedTabs.remove(at: index)
+        let tab = Tab(browser: self, url: closed.url, title: closed.title, state: closed.state)
+        insert(tab, after: nil, select: true, at: closed.index)
+    }
+
+    @objc func showHistory(_ sender: Any?) { HistoryWindow.show() }
 
     private func cycleTab(_ step: Int) {
         guard let tab = activeTab, let i = tabs.firstIndex(of: tab), tabs.count > 1 else { return }
