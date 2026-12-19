@@ -766,54 +766,6 @@ private struct BackupPage: View {
 
 /// The palette button's popover: mode, theme and accent, like Pebble's toolbar popup.
 @MainActor
-final class QuickLookController: NSHostingController<QuickLookView> {
-    init(openSettings: @escaping () -> Void) {
-        super.init(rootView: QuickLookView(openSettings: openSettings))
-        sizingOptions = [.preferredContentSize]
-    }
-    @MainActor required dynamic init?(coder: NSCoder) { fatalError("not used") }
-}
-
-struct QuickLookView: View {
-    let openSettings: () -> Void
-    @ObservedObject private var store = SettingsStore.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Appearance").font(.headline)
-            ModePicker()
-            Divider()
-            Text("Theme").font(.headline)
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(56), spacing: 8), count: 5), alignment: .leading, spacing: 10) {
-                ForEach(Settings.themes, id: \.key) { theme in
-                    let dark = previewColors(store.settings) == store.settings.palette(dark: true)
-                    let colors = dark ? theme.dark : theme.light
-                    Button { store.settings.colorTheme = theme.key } label: {
-                        VStack(spacing: 4) {
-                            MiniWindow(colors: colors).frame(width: 52, height: 34)
-                                .clipShape(RoundedRectangle(cornerRadius: 5))
-                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.primary.opacity(0.12)))
-                                .padding(2)
-                                .overlay(RoundedRectangle(cornerRadius: 7)
-                                    .stroke(store.settings.colorTheme == theme.key ? Color.accentColor : .clear, lineWidth: 2))
-                            Text(theme.name).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            Divider()
-            Text("Accent").font(.headline)
-            AccentPicker()
-            Divider()
-            Button("Pebble Settings…", action: openSettings)
-        }
-        .padding(18)
-        .frame(width: 360)
-    }
-}
-
-/// Shows whether Pebble opens links from other apps, with a button to make it so.
 private struct DefaultBrowserRow: View {
     @State private var isDefault = DefaultBrowserRow.check()
 

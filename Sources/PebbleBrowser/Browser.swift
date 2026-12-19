@@ -43,7 +43,6 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
     private var extensionButtons: [String: ExtensionButton] = [:]
     private let extensionsButton = ToolbarButton(symbol: "puzzlepiece.extension", label: "Extensions")
     private let menuButton = ToolbarButton(symbol: "line.3.horizontal", label: "Menu")
-    private let lookButton = ToolbarButton(symbol: "paintpalette", label: "Pebble Look")
     private let downloadsButton = ToolbarButton(symbol: "arrow.down.circle", label: "Downloads")
     private var downloadCount = 0
     private var addressBar: AddressBar { chrome.address }
@@ -396,7 +395,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         chrome.navButtons = [backButton, forwardButton, reloadButton, homeButton]
         for (button, action) in [(backButton, #selector(goBack(_:))), (forwardButton, #selector(goForward(_:))),
                                  (reloadButton, #selector(reloadPage(_:))), (homeButton, #selector(goHome(_:))),
-                                 (menuButton, #selector(showMenu(_:))), (lookButton, #selector(showLook(_:))),
+                                 (menuButton, #selector(showMenu(_:))),
                                  (extensionsButton, #selector(showExtensionsMenu(_:))),
                                  (downloadsButton, #selector(showDownloads(_:)))] {
             button.target = self
@@ -406,7 +405,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         privateBadge.isHidden = !isPrivate
         privateBadge.isEnabled = true
         privateBadge.contentTintColor = .systemPurple
-        chrome.endButtons = [privateBadge, downloadsButton, extensionsButton, lookButton, menuButton]
+        chrome.endButtons = [privateBadge, downloadsButton, extensionsButton, menuButton]
         chrome.tabStrip.newTabButton.target = self
         chrome.tabStrip.newTabButton.action = #selector(newTab(_:))
         address.delegate = self
@@ -883,16 +882,6 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
     }
     @objc func openPebbleFolder(_ sender: Any?) { NSWorkspace.shared.open(Settings.dir) }
     @objc func reloadCustomizationsAction(_ sender: Any?) { reloadCustomizations() }
-
-    @objc private func showLook(_ sender: NSButton) {
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentViewController = QuickLookController {
-            popover.performClose(nil)
-            SettingsWindow.show(.appearance)
-        }
-        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
-    }
 
     /// The ☰ panel: a themed popover in place of a system menu.
     @objc private func showMenu(_ sender: NSButton) {
