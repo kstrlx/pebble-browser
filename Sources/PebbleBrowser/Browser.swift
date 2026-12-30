@@ -28,7 +28,8 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
     private(set) var tabs: [Tab] = []
     private(set) weak var activeTab: Tab?
     private let userContent = WKUserContentController()
-    private var memory: MemoryManager!
+    /// The default zoom in use, so a change can be applied to open pages.
+    private var appliedZoom: Double?
     private var closedTabs: [(url: URL?, title: String, state: Data?, index: Int)] = []
 
     private let root = RootView()
@@ -81,7 +82,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         userContent.add(WeakScriptHandler(self), name: "pebble")
         wireUp()
         applySettings()
-        memory = MemoryManager(browser: self)
+        MemoryManager.shared.start()
         ext?.didOpenWindow(self)
 
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] note in
@@ -136,6 +137,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
             window?.standardWindowButton(kind)?.isHidden = !system
         }
         chrome.configure(s, bookmarksVisible: bookmarksBarWanted)
+        root.setSidebar(width: s.verticalTabs ? CGFloat(s.verticalTabsWidth) : nil)
         homeButton.isHidden = !s.showHomeButton
         addressBar.centered = s.centerURL
         addressBar.restyle()
@@ -146,6 +148,12 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         updateToolbar()
         root.autoHide = s.layout == .autoHide
         root.restyleAll()
+        newTabView.refresh()
+        if let appliedZoom, appliedZoom != s.defaultZoom {
+            // Open pages follow the new default, except sites with their own zoom.
+            for tab in tabs { tab.webView?.pageZoom = SiteZoom.level(for: tab.currentURL) }
+        }
+        appliedZoom = s.defaultZoom
     }
 
     // MARK: Tabs
@@ -181,7 +189,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         tab.lastActive = Date()
         showActiveTab()
         ext?.didActivateTab(tab, previousActiveTab: previous)
-        memory.enforceCap()
+        MemoryManager.shared.enforceCap()
         scheduleSave()
     }
 
@@ -291,6 +299,13 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         if tab.webView != nil {
             add(tab.isMuted ? "Unmute Tab" : "Mute Tab") { tab.toggleMute() }
         }
+        if tab.isLoaded, tab !== activeTab {
+            add("Put Tab to Sleep") { [weak self] in tab.unload(); self?.tabDidChange(tab, []) }
+        }
+        menu.addItem(.separator())
+        add(settings.verticalTabs ? "Show Tabs Along the Top" : "Show Tabs Vertically") {
+            SettingsStore.shared.settings.verticalTabs.toggle()
+        }
         menu.addItem(.separator())
         add("Close Tab") { [weak self] in self?.close(tab) }
         add("Close Other Tabs") { [weak self] in self?.tabs.filter { $0 !== tab }.forEach { self?.close($0) } }
@@ -346,6 +361,8 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
     /// Saves every open window's tabs.
     static func saveAll() {
         saveWork?.cancel()
+        // With every window closed there's nothing to save: keep the tabs saved when the last one closed.
+        guard all.contains(where: { !$0.isPrivate }) else { return }
         let file = SessionFile(windows: all.filter { !$0.isPrivate }.map(\.snapshot).filter { !$0.tabs.isEmpty })
         if let data = try? JSONEncoder().encode(file) { try? data.write(to: sessionFile, options: .atomic) }
     }
@@ -368,6 +385,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
             Browser.saveAll()
             Browser.all.removeAll { $0 === self }
         }
+        if Browser.lastFocused === self { Browser.lastFocused = nil }
         tabs.forEach { $0.unload() }
         userContent.removeScriptMessageHandler(forName: "pebble")
         suggestions.hide()
@@ -414,6 +432,11 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         backButton.menuProvider = { [weak self] in self?.historyMenu(back: true) }
         forwardButton.menuProvider = { [weak self] in self?.historyMenu(back: false) }
 
+        root.sidebar.onResize = { [weak self] width, done in
+            self?.root.sidebarWidth = width
+            if done { SettingsStore.shared.settings.verticalTabsWidth = Double(width) }
+        }
+
         chrome.bookmarks.open = { [weak self] url, newTab in
             guard let self else { return }
             if newTab || self.activeTab == nil { self.openTab(url: url, select: false, after: self.activeTab) }
@@ -439,7 +462,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         }
     }
 
-    private func rebuildTabStrip(animated: Bool = false) {
+    private func rebuildTabStrip(animated: Bool = true) {
         let s = settings
         let views: [TabView] = tabs.map { tab in
             let key = ObjectIdentifier(tab)
@@ -620,7 +643,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         tab.isPinned.toggle()
         let pinnedCount = tabs.filter(\.isPinned).count
         tabs.insert(tab, at: pinnedCount)
-        rebuildTabStrip(animated: true)
+        rebuildTabStrip()
         scheduleSave()
     }
 
@@ -717,7 +740,9 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
     @objc func goBack(_ sender: Any?) { activeTab?.webView?.goBack() }
     @objc func goForward(_ sender: Any?) { activeTab?.webView?.goForward() }
     @objc func goHome(_ sender: Any?) {
-        if let tab = activeTab, let url = settings.resolve(settings.homePage) { navigate(tab, to: url) }
+        guard let tab = activeTab else { return }
+        if let url = settings.resolve(settings.homePage) { navigate(tab, to: url) }
+        else if !tab.isBlank { openTab(url: nil, after: tab) }   // No home page set: the New Tab page is home.
     }
     @objc func reloadPage(_ sender: Any?) {
         guard let webView = activeTab?.webView else { return }
@@ -770,6 +795,16 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
 
     @objc func newWindow(_ sender: Any?) { Browser.openWindow(url: nil) }
     @objc func newPrivateWindow(_ sender: Any?) { Browser.openWindow(url: nil, private: true) }
+
+    /// Opens the windows saved last time, or one new window if there are none.
+    static func openSavedWindows() {
+        let sessions = SettingsStore.shared.settings.restoreSession ? savedSessions() : []
+        for session in sessions.isEmpty ? [nil] : sessions.map(Optional.some) {
+            let browser = Browser()
+            browser.showWindow(nil)
+            browser.restore(session)
+        }
+    }
 
     /// Opens a new browser window with one tab.
     @discardableResult
@@ -871,6 +906,7 @@ final class Browser: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, 
         }
     }
     @objc func toggleBookmarksBar(_ sender: Any?) { SettingsStore.shared.settings.showBookmarksBar.toggle() }
+    @objc func toggleVerticalTabs(_ sender: Any?) { SettingsStore.shared.settings.verticalTabs.toggle() }
     @objc func checkForUpdates(_ sender: Any?) { Updater.shared.check(userInitiated: true) }
     @objc func showBookmarksSettings(_ sender: Any?) { SettingsWindow.show(.bookmarks) }
     @objc func showSettings(_ sender: Any?) {

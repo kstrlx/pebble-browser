@@ -47,6 +47,7 @@ final class Tab: NSObject {
         attach(webView)
     }
 
+    func setTitleForTesting(_ title: String) { self.title = title }
     var isLoaded: Bool { webView != nil }
     var isShowingErrorPage: Bool { showingErrorPage }
 

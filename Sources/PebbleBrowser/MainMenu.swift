@@ -55,6 +55,7 @@ enum MainMenu {
             item("Reload Custom CSS and Scripts", #selector(Browser.reloadCustomizationsAction(_:)), "r", [.command, .option]),
             .separator(),
             item("Show or Hide Bookmarks Bar", #selector(Browser.toggleBookmarksBar(_:)), "b", [.command, .shift]),
+            item("Switch Between Top and Vertical Tabs", #selector(Browser.toggleVerticalTabs(_:)), "e", [.command, .shift]),
             .separator(),
             item("Zoom In", #selector(Browser.zoomIn(_:)), "+"),
             item("Zoom In", #selector(Browser.zoomIn(_:)), "="),

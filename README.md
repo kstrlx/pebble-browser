@@ -6,6 +6,7 @@ A small macOS browser (AppKit + WebKit) built to use little memory.
 
     ./scripts/build-app.sh             # makes build/Pebble Browser.app
     ./scripts/build-app.sh --install   # also copies it to /Applications
+    ./scripts/test.sh                  # runs the tests in a throwaway home folder
 
 Needs macOS 26 or later and Xcode.
 
@@ -14,10 +15,11 @@ Needs macOS 26 or later and Xcode.
 - Tabs restored from the last session load only when you click them.
 - New tabs are a native view, with no page process until you go somewhere.
 - Background tabs idle for `unloadAfterMinutes` are unloaded. They keep their history and scroll position.
-- At most `maxLiveTabs` tabs stay loaded. The least recently used ones are unloaded first.
+- At most `maxLiveTabs` tabs stay loaded across all windows. The least recently used ones are unloaded first.
 - When macOS reports memory pressure, every background tab is unloaded.
 - Tabs playing audio or video are never unloaded.
 - Autoplay is blocked by default.
+- Settings → Performance shows how many tabs are awake and can put the rest to sleep. Right-click a tab to sleep just that one.
 
 Grey tab titles are unloaded tabs.
 
@@ -33,19 +35,18 @@ To publish a version, commit your changes, then:
 
 ## Customizing
 
-Open Settings with Cmd-, (or ☰ → Settings). The palette button in the toolbar is a quick
-popover for mode, theme and accent. Changes apply at once. The look options match the
+Open Settings with Cmd-, (or ☰ → Settings). ☰ → Appearance goes straight to the looks.
+Changes apply at once. The look options match the
 Pebble Firefox add-on:
 
 - **Appearance:** Light, Dark or Auto; accent colour (or the theme's own); themes Pebble,
   Graphite, Sand, Sage, Ocean, Rose, Lavender, Midnight, or Custom with your own light and dark colours
-- **Tabs:** Pill, Underline, Connected or Segmented; close buttons only on hover, centred titles,
+- **Tabs:** Pill, Underline, Connected or Segmented; vertical tabs in a resizable sidebar (Shift-Cmd-E); close buttons only on hover, centred titles,
   stretch tabs to fill the bar, site icons
 - **Toolbar:** Standard, Tabs below, One row or Auto-hide layout; centred address, hide back and
   forward when there's nowhere to go, home button, bookmarks bar
-- **Window:** corners (Square to Large), spacing (Compact, Normal, Roomy), window buttons
-  (macOS, GNOME or system) on the left or right. They stay visible in full screen.
-- **General:** home page, search engine (Google, DuckDuckGo, Bing, Brave, or a custom URL), search suggestions, reopen tabs on start, default zoom
+- **Window:** corners (Square to Large), spacing (Compact, Normal, Roomy)
+- **General:** home page (blank for the New Tab page), search engine (Google, DuckDuckGo, Bing, Brave, or a custom URL), search suggestions, reopen tabs on start, default zoom
 - **Bookmarks:** rename, reorder, delete
 - **Performance:** when background tabs unload, how many stay loaded, autoplay
 - **Privacy:** clear history, clear cookies and website data

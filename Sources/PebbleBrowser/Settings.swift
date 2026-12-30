@@ -41,6 +41,9 @@ struct Settings: Codable, Equatable {
     var closeOnHover = false
     var centerTabs = false
     var fillTabs = false
+    /// Tabs run down the left side of the window.
+    var verticalTabs = false
+    var verticalTabsWidth: Double = 220
     var showFavicons = true
 
     // Toolbar

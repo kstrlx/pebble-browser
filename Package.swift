@@ -9,7 +9,8 @@ let package = Package(
             name: "PebbleBrowser",
             path: "Sources/PebbleBrowser",
             linkerSettings: [.linkedFramework("WebKit"), .linkedFramework("AppKit")]
-        )
+        ),
+        .testTarget(name: "PebbleBrowserTests", dependencies: ["PebbleBrowser"], path: "Tests/PebbleBrowserTests"),
     ],
     swiftLanguageModes: [.v5]
 )

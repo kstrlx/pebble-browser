@@ -183,29 +183,61 @@ private final class WindowControl: NSControl {
 
 // MARK: - Tab strip
 
-/// The row of tabs plus the + button. Lays tabs out by hand so titles can never spill out.
+/// The tabs plus the + button, along the top or down the side. Lays tabs out by hand so titles can
+/// never spill out, and slides them when tabs open, close or move.
 @MainActor
 final class TabStripView: NSView {
     private(set) var tabViews: [TabView] = []
+    /// Every tab on screen in order, including ones still sliding shut.
+    private var order: [TabView] = []
     let newTabButton = ToolbarButton(symbol: "plus", label: "New Tab (⌘T)")
     private let track = ColorView { Look.field }
     var style: Settings.TabStyle = .pill { didSet { needsLayout = true } }
     var fill = false { didSet { needsLayout = true } }
+    /// Tabs run down the side of the window instead of along the top.
+    var vertical = false {
+        didSet {
+            guard vertical != oldValue else { return }
+            clip.vertical = vertical
+            scrollOffset = 0
+            frozenWidth = nil
+            revealedTab = nil
+            needsLayout = true
+        }
+    }
     /// Connected tabs join the toolbar below them (true) or above them (false).
     var joinsBelow = true
-    /// One divider per gap between tabs. Ones touching a selected or hovered tab fade out.
+    /// One divider per gap between tabs. Ones touching a hovered tab fade out.
     private var dividers: [ColorView] = []
     /// Set while closing tabs with the mouse; cleared when the mouse leaves the strip.
     private var frozenWidth: CGFloat?
     /// Holds the tabs and clips them, so overflowing tabs scroll instead of running off the window.
     private let clip = TabClipView()
-    /// How far the tabs are scrolled to the left when they don't all fit.
+    /// How far the tabs are scrolled when they don't all fit.
     private var scrollOffset: CGFloat = 0
     private weak var revealedTab: TabView?
+    /// Where each tab in `tabViews` sits once any slide has finished.
+    private var restingFrames: [NSRect] = []
     /// Narrowest an unpinned tab gets before the strip starts scrolling: room for the icon and a few letters.
     static let minTabWidth: CGFloat = 88
+    static let maxTabWidth: CGFloat = 240
+    private static let pinnedWidth: CGFloat = 44
 
-    func freezeWidths() { frozenWidth = tabViews.first(where: { !$0.isPinned })?.frame.width }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(clip)
+        clip.addSubview(track)
+        addSubview(newTabButton)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { true }
+
+    func freezeWidths() {
+        guard !vertical, let i = tabViews.firstIndex(where: { !$0.isPinned }), i < restingFrames.count else { return }
+        frozenWidth = restingFrames[i].width
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -217,19 +249,8 @@ final class TabStripView: NSView {
     override func mouseExited(with event: NSEvent) {
         guard frozenWidth != nil else { return }
         frozenWidth = nil
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
-            ctx.allowsImplicitAnimation = true
-            needsLayout = true
-            layoutSubtreeIfNeeded()
-        }
-    }
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        addSubview(clip)
-        clip.addSubview(track)
-        addSubview(newTabButton)
+        slideFrom = Dictionary(uniqueKeysWithValues: order.map { (ObjectIdentifier($0), $0.frame) })
+        startSlide()
     }
 
     /// Wheel or trackpad scrolling moves along the tabs when they overflow.
@@ -241,23 +262,111 @@ final class TabStripView: NSView {
         needsLayout = true
     }
 
-    required init?(coder: NSCoder) { fatalError("not used") }
+    // MARK: Sliding
 
-    override var isFlipped: Bool { true }
+    /// Where each tab was when the current slide began. nil = nothing is sliding.
+    private var slideFrom: [ObjectIdentifier: NSRect]?
+    private var slideProgress: CGFloat = 1
+    private var slideClock: CFTimeInterval?
+    private var slideLink: CADisplayLink?
+    static let slideDuration: CFTimeInterval = 0.2
+    var isSliding: Bool { slideFrom != nil }
 
     func setTabs(_ views: [TabView], animated: Bool) {
-        for old in tabViews where !views.contains(where: { $0 === old }) { old.removeFromSuperview() }
-        for view in views where view.superview !== clip { clip.addSubview(view) }
-        tabViews = views
-        needsLayout = true
-        if animated {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.16
-                ctx.allowsImplicitAnimation = true
-                layoutSubtreeIfNeeded()
+        guard !tabViews.elementsEqual(views, by: ===) else { needsLayout = true; return }
+        let staying = Set(views.map(ObjectIdentifier.init))
+        let known = Set(order.map(ObjectIdentifier.init))
+        let canSlide = animated && window != nil && !restingFrames.isEmpty
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            && tabViews.contains { staying.contains(ObjectIdentifier($0)) }
+        guard canSlide else {
+            order.filter { !staying.contains(ObjectIdentifier($0)) }.forEach { $0.removeFromSuperview() }
+            for view in views where view.superview !== clip { clip.addSubview(view) }
+            tabViews = views
+            order = views
+            endSlide()
+            needsLayout = true
+            return
+        }
+
+        var from = Dictionary(uniqueKeysWithValues: order.map { (ObjectIdentifier($0), $0.frame) })
+        // Closed tabs keep their place in the row while they slide shut.
+        var next = views
+        for (i, view) in order.enumerated() where !staying.contains(ObjectIdentifier(view)) {
+            let at = i == 0 ? 0 : (next.firstIndex { $0 === order[i - 1] }.map { $0 + 1 } ?? 0)
+            next.insert(view, at: at)
+            if view.phase != .closing {
+                view.phase = .closing
+                view.contentSize = view.contentSize ?? view.frame.size
             }
         }
+        // New tabs start with no width at the end of the tab before them.
+        for (i, view) in next.enumerated() where !known.contains(ObjectIdentifier(view)) {
+            let before = i > 0 ? from[ObjectIdentifier(next[i - 1])] : nil
+            let like = before ?? next.dropFirst(i + 1).lazy.compactMap { from[ObjectIdentifier($0)] }.first ?? .zero
+            var start = like
+            if vertical {
+                start.origin = NSPoint(x: 0, y: before.map { $0.maxY + spacing } ?? like.minY)
+                start.size = NSSize(width: clip.bounds.width, height: 0)
+            } else {
+                start.origin.x = before.map { $0.maxX + spacing } ?? like.minX
+                start.size.width = 0
+            }
+            from[ObjectIdentifier(view)] = start
+            view.phase = .opening
+            view.frame = start
+            clip.addSubview(view)
+        }
+        tabViews = views
+        order = next
+        slideFrom = from
+        startSlide()
     }
+
+    private func startSlide() {
+        slideProgress = 0
+        slideClock = nil
+        if slideLink == nil {
+            let link = displayLink(target: self, selector: #selector(tick(_:)))
+            link.add(to: .main, forMode: .common)
+            slideLink = link
+        }
+        needsLayout = true
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        // The clock starts at the first frame, so time spent loading a page doesn't eat the slide.
+        let start = slideClock ?? link.timestamp
+        slideClock = start
+        advanceSlide(to: (link.timestamp - start) / Self.slideDuration)
+    }
+
+    /// Moves the slide to `t` (0 = start, 1 = done).
+    func advanceSlide(to t: Double) {
+        guard isSliding else { return }
+        slideProgress = CGFloat(1 - pow(1 - min(max(t, 0), 1), 3))
+        if t >= 1 { endSlide() }
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        if !isSliding { tabViews.forEach { $0.syncHover() } }
+    }
+
+    private func endSlide() {
+        slideLink?.invalidate()
+        slideLink = nil
+        slideFrom = nil
+        slideProgress = 1
+        order.filter { $0.phase == .closing }.forEach { $0.removeFromSuperview() }
+        order = tabViews
+        for view in tabViews { view.phase = .open; view.contentSize = nil }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { endSlide() }
+    }
+
+    // MARK: Mouse
 
     override var mouseDownCanMoveWindow: Bool { false }
     override func mouseDown(with event: NSEvent) {
@@ -265,8 +374,22 @@ final class TabStripView: NSView {
         window?.performDrag(with: event)
     }
 
-    private func layoutDividers(tabY: CGFloat, tabHeight: CGFloat) {
-        let gaps = style == .segmented ? 0 : max(0, tabViews.count - 1)
+    /// Which slot a point in the strip falls in (for drag-to-reorder).
+    func index(at point: NSPoint) -> Int {
+        guard !restingFrames.isEmpty else { return 0 }
+        let p = NSPoint(x: point.x - clip.frame.minX, y: point.y - clip.frame.minY)
+        let i = restingFrames.indices.first { i in
+            let f = restingFrames[i]
+            guard vertical else { return p.x < f.maxX + spacing / 2 }
+            return p.y < f.maxY + spacing / 2 && (!tabViews[i].isPinned || p.x < f.maxX + spacing / 2)
+        }
+        return i ?? tabViews.count - 1
+    }
+
+    // MARK: Layout
+
+    private func layoutDividers() {
+        let gaps = max(0, tabViews.count - 1)
         while dividers.count < gaps {
             let d = ColorView { Look.tabDivider }
             clip.addSubview(d)
@@ -274,19 +397,27 @@ final class TabStripView: NSView {
         }
         while dividers.count > gaps { dividers.removeLast().removeFromSuperview() }
         for (i, d) in dividers.enumerated() {
-            let left = tabViews[i].frame
-            let h = (tabHeight * 0.5).rounded()
-            d.frame = NSRect(x: left.maxX + (spacing - 1) / 2, y: tabY + (tabHeight - h) / 2, width: 1, height: h)
+            let next = tabViews[i + 1].frame
+            if vertical {
+                d.frame = NSRect(x: 10, y: next.minY - (spacing + 1) / 2, width: max(0, clip.bounds.width - 20), height: 1)
+            } else {
+                let h = (next.height * 0.55).rounded()
+                d.frame = NSRect(x: next.minX - (spacing + 1) / 2, y: next.minY + (next.height - h) / 2, width: 1, height: h)
+            }
         }
         updateDividers(animated: false)
     }
 
-    /// Hides dividers next to the selected tab and the tab under the mouse.
+    /// Hides dividers next to the tab under the mouse. Connected and Segmented tabs have a filled
+    /// shape that already marks the selected tab's edges, so theirs hide beside it too.
     func updateDividers(animated: Bool = true) {
+        let hideBySelected = style == .connected || style == .segmented
         for (i, d) in dividers.enumerated() where i + 1 < tabViews.count {
             let a = tabViews[i], b = tabViews[i + 1]
-            let hidden = a.isSelected || b.isSelected || a.isHovering || b.isHovering
-            let alpha: CGFloat = hidden ? 0 : 1
+            let hidden = a.isHovering || b.isHovering || (hideBySelected && (a.isSelected || b.isSelected))
+                || (vertical && b.isPinned)
+            // Lines across a whole row read stronger than the short ones between top tabs.
+            let alpha: CGFloat = hidden ? 0 : (vertical ? 0.6 : 1)
             if animated {
                 NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0.15
@@ -298,33 +429,21 @@ final class TabStripView: NSView {
         }
     }
 
-    /// Which slot a point along the strip falls in (for drag-to-reorder).
-    func index(at stripX: CGFloat) -> Int {
-        guard !tabViews.isEmpty else { return 0 }
-        let x = stripX - clip.frame.minX
-        if let i = tabViews.firstIndex(where: { x < $0.frame.maxX + spacing / 2 }) { return i }
-        return tabViews.count - 1
-    }
-
     private var spacing: CGFloat { style == .segmented ? 2 : 4 }
 
-    override func layout() {
-        let m = Look.metrics
-        let h = bounds.height
-        let button = m.button
-        let pinned = tabViews.filter(\.isPinned)
-        let pinnedWidth: CGFloat = 44
-        let pinnedSpace = pinned.isEmpty ? 0 : CGFloat(pinned.count) * (pinnedWidth + spacing)
-        let count = CGFloat(max(tabViews.count - pinned.count, 1))
-        let area = max(0, bounds.width - button - 8)
+    /// Tab frames before scrolling, for tabs along the top.
+    private func rowFrames(area: CGFloat) -> [NSRect] {
+        let m = Look.metrics, h = bounds.height
+        let pinnedCount = tabViews.filter(\.isPinned).count
+        let pinnedSpace = CGFloat(pinnedCount) * (Self.pinnedWidth + spacing)
+        let count = CGFloat(max(tabViews.count - pinnedCount, 1))
         let available = area - (style == .segmented ? 6 : 0) - pinnedSpace
         var width = (available - spacing * (count - 1)) / count
-        if !fill { width = min(width, 240) }
-        width = max(floor(width), TabStripView.minTabWidth)
+        if !fill { width = min(width, Self.maxTabWidth) }
+        width = max(floor(width), Self.minTabWidth)
         if let frozenWidth { width = min(width, frozenWidth) }
 
-        let tabHeight: CGFloat
-        let tabY: CGFloat
+        let tabHeight: CGFloat, tabY: CGFloat
         switch style {
         case .pill, .underline:
             tabHeight = min(h - 8, m.field + 2)
@@ -336,41 +455,106 @@ final class TabStripView: NSView {
             tabHeight = min(h - 12, m.field - 2)
             tabY = (h - tabHeight) / 2
         }
+        var x: CGFloat = style == .segmented ? 3 : 0
+        return tabViews.map { tab in
+            let w = tab.isPinned ? Self.pinnedWidth : width
+            defer { x += w + spacing }
+            return NSRect(x: x, y: tabY, width: w, height: tabHeight)
+        }
+    }
+
+    /// Tab frames before scrolling, for tabs down the side: a grid of pinned icons, then one tab per row.
+    private func columnFrames() -> [NSRect] {
+        let inset: CGFloat = style == .segmented ? 3 : 0
+        let width = max(0, bounds.width - inset * 2)
+        let h = Look.metrics.field + 2
+        let perRow = max(1, Int((width + spacing) / (Self.pinnedWidth + spacing)))
+        let pinnedCount = tabViews.filter(\.isPinned).count
+        let pinnedRows = (pinnedCount + perRow - 1) / perRow
+        return tabViews.indices.map { i in
+            if i < pinnedCount {
+                return NSRect(x: inset + CGFloat(i % perRow) * (Self.pinnedWidth + spacing),
+                              y: inset + CGFloat(i / perRow) * (h + spacing), width: Self.pinnedWidth, height: h)
+            }
+            return NSRect(x: inset, y: inset + CGFloat(pinnedRows + i - pinnedCount) * (h + spacing), width: width, height: h)
+        }
+    }
+
+    override func layout() {
+        let m = Look.metrics
+        let button = m.button
+        let inset: CGFloat = style == .segmented ? 3 : 0
+        // The + button is pinned to the end of the strip, so it never moves as tabs open and close.
+        let area = max(0, (vertical ? bounds.height : bounds.width) - button - 8)
+        if vertical {
+            clip.frame = NSRect(x: 0, y: 0, width: bounds.width, height: area)
+            newTabButton.frame = NSRect(x: 0, y: bounds.height - button, width: button, height: button)
+        } else {
+            clip.frame = NSRect(x: 0, y: 0, width: area, height: bounds.height)
+            newTabButton.frame = NSRect(x: bounds.width - button, y: (bounds.height - button) / 2, width: button, height: button)
+        }
 
         // Natural positions first, then scroll so they fit the visible area.
-        var x: CGFloat = style == .segmented ? 3 : 0
-        var frames: [NSRect] = []
-        for tab in tabViews {
-            let w = tab.isPinned ? pinnedWidth : width
-            frames.append(NSRect(x: x, y: tabY, width: w, height: tabHeight))
-            x += w + spacing
-        }
-        let contentWidth = (tabViews.isEmpty ? x : x - spacing) + (style == .segmented ? 3 : 0)
-        let maxOffset = max(0, contentWidth - area)
+        let natural = vertical ? columnFrames() : rowFrames(area: area)
+        func start(_ r: NSRect) -> CGFloat { vertical ? r.minY : r.minX }
+        func end(_ r: NSRect) -> CGFloat { vertical ? r.maxY : r.maxX }
+        let maxOffset = max(0, (natural.last.map(end) ?? 0) + inset - area)
         // When the selected tab changes, scroll it into view.
-        if let selected = tabViews.firstIndex(where: \.isSelected), tabViews[selected] !== revealedTab {
+        if area > 0, let selected = tabViews.firstIndex(where: \.isSelected), tabViews[selected] !== revealedTab {
             revealedTab = tabViews[selected]
-            let f = frames[selected]
-            if f.minX < scrollOffset { scrollOffset = f.minX - 8 }
-            if f.maxX > scrollOffset + area { scrollOffset = f.maxX - area + 8 }
+            let f = natural[selected]
+            if start(f) < scrollOffset { scrollOffset = start(f) - 8 }
+            if end(f) > scrollOffset + area { scrollOffset = end(f) - area + 8 }
         }
         scrollOffset = min(max(scrollOffset, 0), maxOffset)
-        clip.frame = NSRect(x: 0, y: 0, width: area, height: h)
-        clip.fadeLeft = scrollOffset > 0.5
-        clip.fadeRight = scrollOffset < maxOffset - 0.5
-        for (tab, f) in zip(tabViews, frames) { tab.frame = f.offsetBy(dx: -scrollOffset, dy: 0) }
-        x = contentWidth - scrollOffset
-        layoutDividers(tabY: tabY, tabHeight: tabHeight)
-        let end = x - (style == .segmented ? 3 : 0)
-        track.isHidden = style != .segmented
-        if style == .segmented {
-            let trackHeight = tabHeight + 6
-            track.frame = NSRect(x: 0, y: (h - trackHeight) / 2, width: end + 3, height: trackHeight)
-            track.layer?.cornerRadius = m.radius(for: trackHeight)
+        clip.fadeStart = scrollOffset > 0.5
+        clip.fadeEnd = scrollOffset < maxOffset - 0.5
+        restingFrames = natural.map { $0.offsetBy(dx: vertical ? 0 : -scrollOffset, dy: vertical ? -scrollOffset : 0) }
+
+        if let slideFrom {
+            layoutSlide(from: slideFrom)
+        } else {
+            for (tab, f) in zip(tabViews, restingFrames) { tab.frame = f }
         }
-        // Pinned to the right end so it never moves as tabs open and close.
-        // While tabs are hidden past either edge, the edges fade to show there's more.
-        newTabButton.frame = NSRect(x: bounds.width - button, y: (h - button) / 2, width: button, height: button)
+
+        track.isHidden = style != .segmented || tabViews.isEmpty
+        if !track.isHidden {
+            let last = order.map(\.frame).map(end).max() ?? 0
+            let first = restingFrames[0]
+            track.frame = vertical
+                ? NSRect(x: 0, y: -scrollOffset, width: bounds.width, height: last + scrollOffset + 3)
+                : NSRect(x: -scrollOffset, y: first.minY - 3, width: last + scrollOffset + 3, height: first.height + 6)
+            track.layer?.cornerRadius = m.radius(for: first.height + 6)
+        }
+        layoutDividers()
+    }
+
+    /// Places every tab part-way between where it was and where it's going.
+    private func layoutSlide(from: [ObjectIdentifier: NSRect]) {
+        let resting = Dictionary(uniqueKeysWithValues: zip(tabViews.map(ObjectIdentifier.init), restingFrames))
+        let p = slideProgress
+        // Tabs that are closing shrink to nothing at the end of the last tab that's staying.
+        var edge: CGFloat = (style == .segmented ? 3 : 0) - scrollOffset
+        for view in order {
+            let id = ObjectIdentifier(view)
+            let a = from[id] ?? resting[id] ?? view.frame
+            var b = a
+            if let target = resting[id] {
+                b = target
+                edge = (vertical ? target.maxY : target.maxX) + spacing
+                if view.phase == .opening { view.contentSize = target.size }
+            } else if vertical {
+                b.origin.y = edge
+                b.size.height = 0
+            } else {
+                b.origin.x = edge
+                b.size.width = 0
+            }
+            func mix(_ x: CGFloat, _ y: CGFloat) -> CGFloat { ((x + (y - x) * p) * 2).rounded() / 2 }
+            let minX = mix(a.minX, b.minX), minY = mix(a.minY, b.minY)
+            view.frame = NSRect(x: minX, y: minY, width: max(0, mix(a.maxX, b.maxX) - minX),
+                                height: max(0, mix(a.maxY, b.maxY) - minY))
+        }
     }
 }
 
@@ -400,6 +584,13 @@ final class TabView: NSView {
     private var centerTitle = false
     private var closeOnHover = false
     var joinsBelow = true
+    private var vertical = false
+    private var showIcon = true
+    enum Phase { case opening, open, closing }
+    /// Whether the strip is sliding this tab open or shut.
+    var phase: Phase = .open
+    /// While sliding open or shut, the contents keep this size and the tab's edge clips them.
+    var contentSize: NSSize? { didSet { if contentSize != oldValue { needsLayout = true } } }
 
     init(browser: Browser, tab: Tab) {
         self.browser = browser
@@ -407,6 +598,7 @@ final class TabView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        clipsToBounds = true
         icon.imageScaling = .scaleNone
         closeButton.image = Icons.symbol("xmark", pointSize: 9, weight: .semibold)
         closeButton.imageScaling = .scaleNone
@@ -426,6 +618,21 @@ final class TabView: NSView {
     override var isFlipped: Bool { true }
 
     private(set) var isPinned = false
+
+    override func setFrameSize(_ size: NSSize) {
+        if size != frame.size { needsDisplay = true }
+        super.setFrameSize(size)
+    }
+
+    /// A tab sliding shut no longer takes clicks.
+    override func hitTest(_ point: NSPoint) -> NSView? { phase == .closing ? nil : super.hitTest(point) }
+
+    /// Tabs can slide under a still mouse, which sends no enter or exit events.
+    func syncHover() {
+        guard let window, NSApp.isActive else { return }
+        let over = visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        if over != hovering { hovering = over }
+    }
 
     func configure(title: String, icon image: NSImage?, selected: Bool, loaded: Bool, loading: Bool, audio: Audio,
                    pinned: Bool, settings s: Settings) {
@@ -447,6 +654,8 @@ final class TabView: NSView {
         style = s.tabStyle
         centerTitle = s.centerTabs
         closeOnHover = s.closeOnHover
+        vertical = s.verticalTabs
+        showIcon = s.showFavicons || pinned
         label.stringValue = title
         label.alignment = centerTitle ? .center : .natural
         label.font = .systemFont(ofSize: 12.5, weight: selected ? .semibold : .regular)
@@ -465,10 +674,11 @@ final class TabView: NSView {
     }
 
     override func layout() {
-        let w = bounds.width, h = bounds.height
+        let size = contentSize ?? bounds.size
+        let w = size.width, h = size.height
         let pad: CGFloat = 10, iconSide = Icons.size, closeSide: CGFloat = 18
         // Too tight for a readable title: show only the icon (or the close button on the active tab).
-        let narrow = w < (isSelected ? 96 : 76)
+        let narrow = isPinned || (showIcon && w < (isSelected ? 96 : 76))
         let showClose = closeOnHover ? hovering : (isSelected || hovering || w >= 150)
         closeButton.isHidden = !showClose || (narrow && !isSelected) || isPinned
         closeButton.frame = NSRect(x: w - 7 - closeSide, y: (h - closeSide) / 2, width: closeSide, height: closeSide)
@@ -495,10 +705,10 @@ final class TabView: NSView {
             }
             return
         }
-        icon.isHidden = false
+        icon.isHidden = !showIcon
         label.isHidden = false
         icon.frame = NSRect(x: pad, y: (h - iconSide) / 2, width: iconSide, height: iconSide)
-        let left = icon.frame.maxX + 7
+        let left = showIcon ? icon.frame.maxX + 7 : pad
         // Space for the close button is always kept, so titles don't jump when it appears.
         var right = (closeOnHover && !hovering) ? w - pad : closeButton.frame.minX - 4
         if !audioButton.isHidden {
@@ -510,7 +720,8 @@ final class TabView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let r = Look.metrics.radius(for: bounds.height)
+        guard bounds.width > 3, bounds.height > 3 else { return }
+        let r = min(Look.metrics.radius(for: bounds.height), bounds.width / 2)
         switch style {
         case .pill:
             if isSelected { fill(Look.raised, bounds, r, shadow: true) } else if hovering { fill(Look.hover, bounds, r) }
@@ -518,11 +729,13 @@ final class TabView: NSView {
             if hovering && !isSelected { fill(Look.hover, bounds, r) }
             if isSelected {
                 Look.accent.setFill()
-                NSBezierPath(roundedRect: NSRect(x: 10, y: bounds.height - 2.5, width: bounds.width - 20, height: 2.5),
-                             xRadius: 1.25, yRadius: 1.25).fill()
+                let line = vertical && !isPinned
+                    ? NSRect(x: 0, y: 6, width: 2.5, height: max(0, bounds.height - 12))
+                    : NSRect(x: 10, y: bounds.height - 2.5, width: max(0, bounds.width - 20), height: 2.5)
+                NSBezierPath(roundedRect: line, xRadius: 1.25, yRadius: 1.25).fill()
             }
         case .connected:
-            if isSelected { fillConnected(r) } else if hovering { fill(Look.hover, bounds.insetBy(dx: 2, dy: 3), r) }
+            if isSelected && vertical && isPinned { fill(Look.raised, bounds, r) } else if isSelected { fillConnected(r) } else if hovering { fill(Look.hover, bounds.insetBy(dx: 2, dy: 3), r) }
         case .segmented:
             if isSelected { fill(Look.raised, bounds, r, shadow: true) } else if hovering { fill(Look.hover, bounds, r) }
         }
@@ -546,7 +759,15 @@ final class TabView: NSView {
     private func fillConnected(_ r: CGFloat) {
         let b = bounds
         let path = NSBezierPath()
-        if joinsBelow {
+        if vertical {
+            // Rounded on the left, flat where it meets the page.
+            path.move(to: NSPoint(x: b.maxX, y: b.minY))
+            path.line(to: NSPoint(x: b.minX + r, y: b.minY))
+            path.appendArc(withCenter: NSPoint(x: b.minX + r, y: b.minY + r), radius: r, startAngle: 270, endAngle: 180, clockwise: true)
+            path.line(to: NSPoint(x: b.minX, y: b.maxY - r))
+            path.appendArc(withCenter: NSPoint(x: b.minX + r, y: b.maxY - r), radius: r, startAngle: 180, endAngle: 90, clockwise: true)
+            path.line(to: NSPoint(x: b.maxX, y: b.maxY))
+        } else if joinsBelow {
             path.move(to: NSPoint(x: b.minX, y: b.maxY))
             path.line(to: NSPoint(x: b.minX, y: b.minY + r))
             path.appendArc(withCenter: NSPoint(x: b.minX + r, y: b.minY + r), radius: r, startAngle: 180, endAngle: 270)
@@ -579,14 +800,15 @@ final class TabView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard let browser, let tab, let window else { return }
         if event.clickCount == 1 { browser.select(tab) }
-        // Drag sideways to reorder; follow the mouse until it's released.
+        // Drag along the strip to reorder; follow the mouse until it's released.
         let start = event.locationInWindow
         var dragging = false
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]), next.type == .leftMouseDragged {
-            if !dragging, abs(next.locationInWindow.x - start.x) < 6 { continue }
+            let moved = max(abs(next.locationInWindow.x - start.x), vertical ? abs(next.locationInWindow.y - start.y) : 0)
+            if !dragging, moved < 6 { continue }
             dragging = true
             guard let strip = superview?.superview as? TabStripView else { continue }
-            browser.moveTab(tab, to: strip.index(at: strip.convert(next.locationInWindow, from: nil).x))
+            browser.moveTab(tab, to: strip.index(at: strip.convert(next.locationInWindow, from: nil)))
         }
     }
 
@@ -1110,6 +1332,13 @@ final class NewTabView: NSView {
         rebuildTiles()
     }
 
+    /// Re-reads the search engine name and shortcuts after a settings change. Typed text stays.
+    func refresh() {
+        guard open != nil else { return }
+        search.placeholder = "Search \(SettingsStore.shared.settings.searchEngineName) or type a URL"
+        rebuildTiles()
+    }
+
     private func rebuildTiles() {
         tiles.forEach { $0.removeFromSuperview() }
         let show = SettingsStore.shared.settings.showShortcuts
@@ -1336,16 +1565,15 @@ private final class ShortcutTile: HoverButton {
 /// The tab strip's clipping area. Fades its edges while tabs are scrolled out of sight.
 @MainActor
 final class TabClipView: NSView {
-    var fadeLeft = false { didSet { if fadeLeft != oldValue { updateMask() } } }
-    var fadeRight = false { didSet { if fadeRight != oldValue { updateMask() } } }
+    var fadeStart = false { didSet { if fadeStart != oldValue { updateMask() } } }
+    var fadeEnd = false { didSet { if fadeEnd != oldValue { updateMask() } } }
+    var vertical = false { didSet { if vertical != oldValue { updateMask() } } }
     private let mask = CAGradientLayer()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         clipsToBounds = true
-        mask.startPoint = CGPoint(x: 0, y: 0.5)
-        mask.endPoint = CGPoint(x: 1, y: 0.5)
     }
     required init?(coder: NSCoder) { fatalError("not used") }
 
@@ -1359,13 +1587,16 @@ final class TabClipView: NSView {
     }
 
     private func updateMask() {
-        guard fadeLeft || fadeRight, bounds.width > 0 else { layer?.mask = nil; return }
-        let edge = min(24 / bounds.width, 0.25)
+        let length = vertical ? bounds.height : bounds.width
+        guard fadeStart || fadeEnd, length > 0 else { layer?.mask = nil; return }
+        let edge = min(24 / length, 0.25)
         let clear = NSColor.clear.cgColor, solid = NSColor.black.cgColor
-        mask.colors = [fadeLeft ? clear : solid, solid, solid, fadeRight ? clear : solid]
+        mask.colors = [fadeStart ? clear : solid, solid, solid, fadeEnd ? clear : solid]
         mask.locations = [0, NSNumber(value: Double(edge)), NSNumber(value: Double(1 - edge)), 1]
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        mask.startPoint = vertical ? CGPoint(x: 0.5, y: 0) : CGPoint(x: 0, y: 0.5)
+        mask.endPoint = vertical ? CGPoint(x: 0.5, y: 1) : CGPoint(x: 1, y: 0.5)
         mask.frame = bounds
         CATransaction.commit()
         layer?.mask = mask

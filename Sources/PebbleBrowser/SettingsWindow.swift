@@ -352,7 +352,7 @@ private func previewColors(_ s: Settings, dark: Bool? = nil) -> ThemeColors {
 
 // MARK: - Look pages
 
-/// Light / Dark / Auto pictures, accent dots and the theme grid. Also used in the toolbar popover.
+/// Light / Dark / Auto pictures, accent dots and the theme grid.
 private struct ModePicker: View {
     @ObservedObject var store = SettingsStore.shared
     var body: some View {
@@ -468,9 +468,13 @@ private struct TabsPage: View {
             }
         }
         Card(title: "Behaviour") {
+            SwitchRow(label: "Show tabs vertically", detail: "Tabs run down the left side. Drag the sidebar's edge to resize it. ⇧⌘E",
+                      isOn: $store.settings.verticalTabs)
             SwitchRow(label: "Show close buttons only on hover", isOn: $store.settings.closeOnHover)
             SwitchRow(label: "Centre tab titles", isOn: $store.settings.centerTabs)
-            SwitchRow(label: "Stretch tabs to fill the bar", isOn: $store.settings.fillTabs)
+            SwitchRow(label: "Stretch tabs to fill the bar",
+                      detail: store.settings.verticalTabs ? "Only for tabs along the top." : nil, isOn: $store.settings.fillTabs)
+                .disabled(store.settings.verticalTabs)
             SwitchRow(label: "Show site icons", isOn: $store.settings.showFavicons)
         }
     }
@@ -478,12 +482,19 @@ private struct TabsPage: View {
 
 private struct ToolbarPage: View {
     @ObservedObject private var store = SettingsStore.shared
+    /// With vertical tabs the layouts that only move the tab row all look the same, so one stands for them.
+    private var layouts: [Settings.Layout] { store.settings.verticalTabs ? [.standard, .autoHide] : Settings.Layout.allCases }
+    private var current: Settings.Layout {
+        store.settings.verticalTabs && store.settings.layout != .autoHide ? .standard : store.settings.layout
+    }
     private let names: [Settings.Layout: String] = [.standard: "Standard", .tabsBelow: "Tabs below", .oneRow: "One row", .autoHide: "Auto-hide"]
     var body: some View {
-        Card(title: "Layout", footer: "Auto-hide tucks the tabs and toolbar away. Move the mouse to the top of the window to show them.") {
+        Card(title: "Layout", footer: store.settings.verticalTabs
+             ? "Auto-hide tucks the toolbar away. Move the mouse to the top of the window to show it. More layouts are available with tabs along the top."
+             : "Auto-hide tucks the tabs and toolbar away. Move the mouse to the top of the window to show them.") {
             PictureGrid {
-                ForEach(Settings.Layout.allCases, id: \.self) { layout in
-                    PictureChoice(label: names[layout]!, selected: store.settings.layout == layout,
+                ForEach(layouts, id: \.self) { layout in
+                    PictureChoice(label: names[layout]!, selected: current == layout,
                                   action: { store.settings.layout = layout }) {
                         MiniWindow(colors: previewColors(store.settings), layout: layout, tabStyle: store.settings.tabStyle)
                     }
@@ -530,8 +541,8 @@ private struct GeneralPage: View {
                       isOn: $store.settings.autoUpdate)
         }
         Card {
-            Row(label: "Home page") {
-                TextField("", text: $store.settings.homePage, prompt: Text("https://www.google.com"))
+            Row(label: "Home page", detail: "Leave blank for the New Tab page.") {
+                TextField("", text: $store.settings.homePage, prompt: Text("New Tab page"))
                     .textFieldStyle(.roundedBorder).frame(width: 260)
             }
             SwitchRow(label: "Reopen your tabs when Pebble starts", isOn: $store.settings.restoreSession)
@@ -601,28 +612,33 @@ private struct PerformancePage: View {
     @ObservedObject private var store = SettingsStore.shared
     var body: some View {
         Card(footer: "Unloaded tabs show grey titles. They use no memory and reload when you click them, keeping their history and scroll position. Tabs playing sound are never unloaded.") {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                Row(label: "Awake now", detail: "\(MemoryManager.shared.loadedCount) of \(MemoryManager.shared.tabCount) tabs") {
+                    Button("Sleep Background Tabs") { MemoryManager.shared.sleepBackgroundTabs() }
+                }
+            }
             Row(label: "Unload background tabs after") {
                 Stepper("\(Int(store.settings.unloadAfterMinutes)) min", value: $store.settings.unloadAfterMinutes, in: 1...120, step: 1)
                     .fixedSize()
             }
-            Row(label: "Most tabs kept loaded") {
+            Row(label: "Most tabs kept loaded", detail: "Across every window.") {
                 Stepper("\(store.settings.maxLiveTabs)", value: $store.settings.maxLiveTabs, in: 1...30).fixedSize()
             }
-            SwitchRow(label: "Stop videos and sound from playing on their own", isOn: $store.settings.blockAutoplay)
+            SwitchRow(label: "Stop videos and sound from playing on their own",
+                      detail: "Applies to tabs you open or wake from now on.", isOn: $store.settings.blockAutoplay)
         }
     }
 }
 
 private struct PrivacyPage: View {
+    @ObservedObject private var store = SettingsStore.shared
     @State private var message = ""
     var body: some View {
         Card(footer: message.isEmpty ? nil : message) {
             SwitchRow(label: "HTTPS-only mode", detail: "Opens sites securely, and asks before using an insecure connection.",
-                      isOn: Binding(get: { SettingsStore.shared.settings.httpsOnly },
-                                    set: { SettingsStore.shared.settings.httpsOnly = $0 }))
+                      isOn: $store.settings.httpsOnly)
             SwitchRow(label: "Clear browsing data when Pebble quits", detail: "History, cookies and site data. Your tabs still reopen.",
-                      isOn: Binding(get: { SettingsStore.shared.settings.clearOnQuit },
-                                    set: { SettingsStore.shared.settings.clearOnQuit = $0 }))
+                      isOn: $store.settings.clearOnQuit)
             Row(label: "History", detail: "Pages you've visited, used for suggestions and shortcuts.") {
                 Button("Clear History") { History.shared.clear(); message = "History cleared." }
             }
@@ -762,9 +778,7 @@ private struct BackupPage: View {
     }
 }
 
-// MARK: - Toolbar popover
-
-/// The palette button's popover: mode, theme and accent, like Pebble's toolbar popup.
+/// Shows whether Pebble is the default browser, with a button to make it so.
 @MainActor
 private struct DefaultBrowserRow: View {
     @State private var isDefault = DefaultBrowserRow.check()
